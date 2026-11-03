@@ -153,6 +153,29 @@ function matchEvents(obsEvents, fcstEvents, toleranceMs) {
 // 5 m/s ≈ 10 kts — a large but plausible error in coastal sailing conditions.
 const SCORE_SPEED_SCALE_MS = 5.0;
 
+// Wind-speed gain = mean(observed) / mean(forecast): the factor to multiply a
+// forecast by to land on reality. Reported alongside dirBias because the
+// coarse global models smooth the land/sea roughness contrast, and at an
+// exposed station that is not a trim-level error — ECMWF at 0.25° has read
+// under half the true speed at some stations in these waters.
+//
+// A multiplicative gain travels better than an absolute m/s bias: the
+// under-reading scales with the wind, so one factor holds across strengths
+// where a fixed offset would be wrong at both ends. It needs real wind and a
+// real sample to mean anything, hence the floors below.
+const GAIN_MIN_PAIRS = 20;
+const GAIN_MIN_MEAN_SPEED_MS = 1.0;
+
+// Mean observed over mean forecast, or null when there is too little wind or
+// too few pairs for the ratio to be anything but noise.
+function speedGainFrom(nSpeed, sumFSpeed, sumOSpeed) {
+  if (nSpeed < GAIN_MIN_PAIRS) return null;
+  const meanF = sumFSpeed / nSpeed;
+  const meanO = sumOSpeed / nSpeed;
+  if (meanF < GAIN_MIN_MEAN_SPEED_MS || meanO < GAIN_MIN_MEAN_SPEED_MS) return null;
+  return meanO / meanF;
+}
+
 // Composite score constants — calibrated for racing use.
 // ±3h is the matching window: an observed shift with a predicted shift
 // inside it counts as a catch, full stop — no partial credit for being
@@ -356,6 +379,7 @@ function attributeRunTimes(forecasts) {
 function reduceCell(pairMap) {
   let n = 0, sumAbs = 0, sumSigned = 0, sumDirScore = 0;
   let nSpeed = 0, sumSpeedAbs = 0, sumSpeedScore = 0, sumVec2 = 0;
+  let sumSpeedSigned = 0, sumFSpeed = 0, sumOSpeed = 0;
   let nPersist = 0, sumPersistAbs = 0;
   for (const p of pairMap.values()) {
     const dErr = normalize(p.fDir - p.o.dir);
@@ -368,6 +392,9 @@ function reduceCell(pairMap) {
       const sErr = Math.abs(p.fSpeed - p.o.speed);
       nSpeed++;
       sumSpeedAbs += sErr;
+      sumSpeedSigned += p.fSpeed - p.o.speed;
+      sumFSpeed += p.fSpeed;
+      sumOSpeed += p.o.speed;
       sumSpeedScore += Math.max(0, 1 - sErr / SCORE_SPEED_SCALE_MS);
       const dx = p.fSpeed * Math.sin(p.fDir) - p.o.speed * Math.sin(p.o.dir);
       const dy = p.fSpeed * Math.cos(p.fDir) - p.o.speed * Math.cos(p.o.dir);
@@ -378,7 +405,76 @@ function reduceCell(pairMap) {
       sumPersistAbs += Math.abs(normalize(p.baseObs.dir - p.o.dir));
     }
   }
-  return { n, sumAbs, sumSigned, sumDirScore, nSpeed, sumSpeedAbs, sumSpeedScore, sumVec2, nPersist, sumPersistAbs };
+  return {
+    n, sumAbs, sumSigned, sumDirScore,
+    nSpeed, sumSpeedAbs, sumSpeedScore, sumVec2,
+    sumSpeedSigned, sumFSpeed, sumOSpeed,
+    nPersist, sumPersistAbs,
+  };
+}
+
+// ---------- observation quality gate ----------
+//
+// A station that reports a constant wind direction still looks healthy from
+// the outside: the speed varies, the samples arrive on time, nothing errors.
+// Every model is then scored against a value that never moves. At Måseskär
+// that ran for two weeks and handed all five models 102–115° of direction
+// error, which is worse than guessing, since 90° is the mean error of a
+// random direction. Numbers like that are not merely useless, they drag down
+// any comparison the station takes part in.
+//
+// So a station has to show that its direction actually moves before it is
+// allowed to judge a forecast. Working stations in these waters spread over
+// 79–86° of circular standard deviation across a fortnight. A dead feed sits
+// at zero. The threshold below is nowhere near either, so it catches the dead
+// feed without ever questioning a real one.
+const QC_MIN_OBS = 48;                // ~8 h of 10-minute means
+const QC_MIN_DIR_SPREAD_DEG = 2.0;
+
+// Circular standard deviation in degrees, the honest spread measure for an
+// angle. 0 means every sample pointed the same way.
+function circularSpreadDeg(dirsRad) {
+  const n = dirsRad.length;
+  if (n === 0) return null;
+  let sumSin = 0, sumCos = 0;
+  for (const d of dirsRad) {
+    sumSin += Math.sin(d);
+    sumCos += Math.cos(d);
+  }
+  const R = Math.min(1, Math.hypot(sumSin, sumCos) / n);
+  if (R >= 1) return 0;
+  if (R <= 0) return 180;
+  return (Math.sqrt(-2 * Math.log(R)) * 180) / Math.PI;
+}
+
+// { ok, reasons[], nObs, dirSpread_deg } for one location's observations
+// inside the verification window. `ok: false` means nothing scored against
+// this station should be believed, and the webapp says so rather than
+// quietly ranking models on it.
+function assessObsQuality(obsPts) {
+  const dirs = obsPts.filter((o) => typeof o.dir === "number").map((o) => o.dir);
+  const spread = circularSpreadDeg(dirs);
+  const reasons = [];
+
+  if (dirs.length < QC_MIN_OBS) {
+    reasons.push("too-few-observations");
+  } else if (spread != null && spread < QC_MIN_DIR_SPREAD_DEG) {
+    reasons.push("direction-stuck");
+  }
+
+  const speeds = obsPts
+    .map((o) => o.speed)
+    .filter((v) => typeof v === "number");
+  if (speeds.length >= QC_MIN_OBS && new Set(speeds).size === 1) {
+    reasons.push("speed-stuck");
+  }
+
+  return {
+    ok: reasons.length === 0,
+    reasons,
+    nObs: dirs.length,
+    dirSpread_deg: spread,
+  };
 }
 
 // Pair archived forecasts with observations and aggregate error statistics
@@ -491,7 +587,7 @@ function computeScoreboard({ forecasts, observations, now, windowDays }) {
       (o) => o.t >= windowStart && o.t <= now
     );
     const rcModels = rawCounts.get(loc);
-    const entry = { label: loc, models: [] };
+    const entry = { label: loc, quality: assessObsQuality(obsPts), models: [] };
     for (const [model, cells] of models) {
       const seriesKey = `${loc}|${model}`;
       const seriesMap = forecastSeries.get(seriesKey);
@@ -526,6 +622,8 @@ function computeScoreboard({ forecasts, observations, now, windowDays }) {
             dirMAE_deg: dirMAE != null ? toDeg(dirMAE) : null,
             dirBias_deg: c.n ? toDeg(c.sumSigned / c.n) : null,
             speedMAE_ms: speedMAE,
+            speedBias_ms: c.nSpeed ? c.sumSpeedSigned / c.nSpeed : null,
+            speedGain: speedGainFrom(c.nSpeed, c.sumFSpeed, c.sumOSpeed),
             vectorRMSE_ms: c.nSpeed ? Math.sqrt(c.sumVec2 / c.nSpeed) : null,
             persistenceMAE_deg: persistMAE != null ? toDeg(persistMAE) : null,
             skill: dirSkill,
@@ -596,6 +694,9 @@ module.exports = {
   normalize2pi,
   circularMeanFromSums,
   BUCKETS,
+  assessObsQuality,
+  circularSpreadDeg,
+  speedGainFrom,
   bucketIndexForLead,
   nearestObs,
   unwrapDir,

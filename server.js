@@ -12,6 +12,7 @@ const createStore = require("./store.js");
 const openMeteo = require("./providers/openMeteo.js");
 const { circularMeanFromSums, computeScoreboard, buildCurves } = require("./verify.js");
 const { fetchStationIndex, fetchStationWind } = require("./vivaLocations.js");
+const { retryDelayMs, describeHealth } = require("./health.js");
 
 const PROVIDERS = [openMeteo];
 const OBS_BUCKET_MS = 10 * 60 * 1000;
@@ -103,9 +104,52 @@ function addObservation(label, kind, value) {
 
 let unresolvedVivaStationIds = [];
 
+const startedAt = Date.now();
+
+// Why the station index matters enough to track: with no index there are no
+// locations, and with no locations the service archives nothing at all while
+// still looking idle rather than broken.
+let stationIndexState = {
+  loaded: false,
+  attempts: 0,
+  lastError: null,
+  lastLoadedAt: null,
+  nextRetryAt: null,
+};
+let stationRetryTimer = null;
+
+function expectsVivaStations() {
+  return cfg.autoDiscoverViva || cfg.vivaStationIds.length > 0;
+}
+
+function currentHealth() {
+  return describeHealth({
+    now: Date.now(),
+    startedAt,
+    locationCount: cfg.locations.length,
+    expectsVivaStations: expectsVivaStations(),
+    stationIndexLoaded: stationIndexState.loaded,
+    stationIndexError: stationIndexState.lastError,
+    lastFetchAt: counters.lastFetchAt,
+    forecastRuns: counters.forecastRuns,
+    fetchIntervalHours: cfg.fetchIntervalHours,
+  });
+}
+
 async function refreshStationIndex() {
   try {
     stationIndex = await fetchStationIndex();
+    if (stationRetryTimer) {
+      clearTimeout(stationRetryTimer);
+      stationRetryTimer = null;
+    }
+    stationIndexState = {
+      loaded: true,
+      attempts: 0,
+      lastError: null,
+      lastLoadedAt: Date.now(),
+      nextRetryAt: null,
+    };
     console.log(`[viva] station index loaded: ${stationIndex.bySlug.size} slugs`);
     unresolvedVivaStationIds = [];
     const wantedIds = new Set(cfg.vivaStationIds.map(Number));
@@ -130,7 +174,18 @@ async function refreshStationIndex() {
       }
     }
   } catch (e) {
-    console.error("[viva] station index fetch failed:", e.message);
+    // Without a retry a boot-time failure costs a full day of collection,
+    // because the only other attempt is the daily refresh.
+    stationIndexState.attempts++;
+    stationIndexState.lastError = e.message;
+    const delay = retryDelayMs(stationIndexState.attempts);
+    stationIndexState.nextRetryAt = Date.now() + delay;
+    console.error(
+      `[viva] station index fetch failed (attempt ${stationIndexState.attempts}): ${e.message} — ` +
+        `retrying in ${Math.round(delay / 1000)}s, ${cfg.locations.length} location(s) active meanwhile`
+    );
+    if (stationRetryTimer) clearTimeout(stationRetryTimer);
+    stationRetryTimer = setTimeout(refreshStationIndex, delay);
   }
 }
 
@@ -156,6 +211,17 @@ let fetchInProgress = false;
 async function fetchAll() {
   if (fetchInProgress) {
     console.log("[fetch] cycle already running — skipped");
+    return;
+  }
+  // "0 runs archived total, 0 errors" is what a cycle with no locations used
+  // to log, which reads like a quiet night rather than a dead service.
+  if (cfg.locations.length === 0) {
+    const why = !expectsVivaStations()
+      ? "no locations in the config and ViVa discovery is off"
+      : stationIndexState.loaded
+        ? "the station index loaded but resolved none of the configured stations"
+        : `the station index has not loaded yet (${stationIndexState.lastError || "no attempt has succeeded"})`;
+    console.error(`[fetch] nothing to fetch — ${why}`);
     return;
   }
   fetchInProgress = true;
@@ -317,6 +383,16 @@ const server = http.createServer(async (req, res) => {
         },
         counters,
         pendingBuckets: [...buckets.keys()],
+        stationIndex: {
+          loaded: stationIndexState.loaded,
+          slugs: stationIndex ? stationIndex.bySlug.size : 0,
+          lastLoadedAt: stationIndexState.lastLoadedAt,
+          failedAttempts: stationIndexState.attempts,
+          lastError: stationIndexState.lastError,
+          nextRetryAt: stationIndexState.nextRetryAt,
+          unresolvedStationIds: unresolvedVivaStationIds,
+        },
+        health: currentHealth(),
       });
     }
 
@@ -471,6 +547,10 @@ function start() {
 
 function shutdown() {
   console.log("shutting down...");
+  if (stationRetryTimer) {
+    clearTimeout(stationRetryTimer);
+    stationRetryTimer = null;
+  }
   for (const t of [stationTimer, flushTimer, pruneTimer, fetchTimer, vivaPollTimer]) {
     if (t) clearInterval(t);
   }

@@ -8,6 +8,9 @@ const {
   computeScoreboard,
   smoothHourly,
   computeComposite,
+  assessObsQuality,
+  circularSpreadDeg,
+  speedGainFrom,
 } = require("../verify.js");
 
 const HOUR = 3600 * 1000;
@@ -190,4 +193,127 @@ test("computeComposite: a shift caught late scores fully even near the 3h matchi
   const perfect = computeComposite(obs, onTime);
   assert.strictEqual(c.hits, c.obsEvents, "still caught, even close to the tolerance boundary");
   assert.strictEqual(c.score, perfect.score, "no falloff for being close to the matching boundary");
+});
+
+// ---------- observation quality gate ----------
+
+test("circularSpreadDeg is zero for a stuck direction and large for a real one", () => {
+  const stuck = new Array(200).fill(deg(0));
+  assert.strictEqual(circularSpreadDeg(stuck), 0);
+
+  const varied = Array.from({ length: 200 }, (_, i) => deg((i * 360) / 200));
+  assert.ok(circularSpreadDeg(varied) > 90, "a full sweep spreads widely");
+
+  assert.strictEqual(circularSpreadDeg([]), null);
+});
+
+test("assessObsQuality rejects a station whose direction never moves", () => {
+  // The Måseskär case: speed varies normally, direction is pinned at north.
+  const stuck = Array.from({ length: 300 }, (_, i) => ({
+    t: i * 600000,
+    location: "dead",
+    dir: 0,
+    speed: 4 + (i % 17) * 0.3,
+  }));
+  const q = assessObsQuality(stuck);
+  assert.strictEqual(q.ok, false);
+  assert.ok(q.reasons.includes("direction-stuck"));
+  assert.strictEqual(q.nObs, 300);
+  assert.ok(q.dirSpread_deg < 2);
+});
+
+test("assessObsQuality passes a station that actually veers", () => {
+  const live = Array.from({ length: 300 }, (_, i) => ({
+    t: i * 600000,
+    location: "alive",
+    dir: deg(180 + 40 * Math.sin(i / 20)),
+    speed: 6 + (i % 13) * 0.4,
+  }));
+  const q = assessObsQuality(live);
+  assert.strictEqual(q.ok, true);
+  assert.deepStrictEqual(q.reasons, []);
+  assert.ok(q.dirSpread_deg > 2);
+});
+
+test("assessObsQuality holds off judging a station with barely any data", () => {
+  const few = Array.from({ length: 10 }, (_, i) => ({
+    t: i * 600000,
+    location: "new",
+    dir: deg(i * 30),
+    speed: 5,
+  }));
+  const q = assessObsQuality(few);
+  assert.strictEqual(q.ok, false);
+  assert.ok(q.reasons.includes("too-few-observations"));
+  assert.ok(!q.reasons.includes("direction-stuck"), "too little data is not the same as stuck");
+});
+
+test("assessObsQuality flags a frozen anemometer", () => {
+  const frozen = Array.from({ length: 300 }, (_, i) => ({
+    t: i * 600000,
+    location: "frozen",
+    dir: deg(180 + 40 * Math.sin(i / 20)),
+    speed: 7.4,
+  }));
+  const q = assessObsQuality(frozen);
+  assert.strictEqual(q.ok, false);
+  assert.ok(q.reasons.includes("speed-stuck"));
+});
+
+test("computeScoreboard attaches a quality verdict per location", () => {
+  const t0 = 1_000_000_000_000;
+  const now = t0 + 30 * HOUR;
+  const spec = [1, 2, 3, 6, 12, 24].map((lead_h) => ({ lead_h, dir: 200, speed: 5 }));
+  const forecasts = [{ model: "m", location: "x", runTime: t0, hours: hoursFrom(t0, spec) }];
+  const observations = spec.map((sp) => ({
+    t: t0 + sp.lead_h * HOUR,
+    location: "x",
+    dir: deg(sp.dir),
+    speed: sp.speed,
+  }));
+  const sb = computeScoreboard({ forecasts, observations, now, windowDays: 7 });
+  const q = sb.locations[0].quality;
+  assert.ok(q, "every location carries a quality verdict");
+  assert.strictEqual(q.ok, false, "six observations is far too few to judge");
+  assert.ok(q.reasons.includes("too-few-observations"));
+});
+
+// ---------- wind-speed bias and gain ----------
+
+test("speedGainFrom refuses a ratio it cannot stand behind", () => {
+  // too few pairs
+  assert.strictEqual(speedGainFrom(5, 50, 60), null);
+  // enough pairs, but near-calm: the ratio would be noise
+  assert.strictEqual(speedGainFrom(100, 50, 60), null);
+  // real wind, real sample: 8 m/s observed against 5 m/s forecast
+  const g = speedGainFrom(100, 500, 800);
+  assert.ok(Math.abs(g - 1.6) < 1e-9);
+});
+
+test("computeScoreboard reports speed bias and the gain to multiply by", () => {
+  const t0 = 1_000_000_000_000;
+  const now = t0 + 40 * HOUR;
+  // 30 valid times in the 24h bucket so the gain clears GAIN_MIN_PAIRS,
+  // every one forecasting 5 m/s against an observed 8 m/s from the same
+  // direction — the shape of ECMWF at an exposed station.
+  const leads = Array.from({ length: 30 }, (_, i) => 24 - i * 0.5);
+  const forecasts = leads.map((lead_h, i) => ({
+    model: "m",
+    location: "x",
+    runTime: t0 + i,
+    hours: [{ t: t0 + lead_h * HOUR, dir: deg(200), speed: 5 }],
+  }));
+  const observations = leads.map((lead_h) => ({
+    t: t0 + lead_h * HOUR,
+    location: "x",
+    dir: deg(200),
+    speed: 8,
+  }));
+
+  const sb = computeScoreboard({ forecasts, observations, now, windowDays: 7 });
+  const cell = sb.locations[0].models[0].buckets.find((b) => b.id === "24h");
+  assert.ok(cell.n >= 20, `expected a usable sample, got n=${cell.n}`);
+  assert.ok(Math.abs(cell.speedBias_ms + 3) < 1e-9, "forecast reads 3 m/s low");
+  assert.ok(Math.abs(cell.speedGain - 1.6) < 1e-9, "multiply the forecast by 1.6");
+  assert.ok(Math.abs(cell.dirMAE_deg) < 1e-9, "direction was perfect throughout");
 });

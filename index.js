@@ -2,6 +2,7 @@ const createStore = require("./store.js");
 const openMeteo = require("./providers/openMeteo.js");
 const { circularMeanFromSums, computeScoreboard } = require("./verify.js");
 const { fetchStationIndex } = require("./vivaLocations.js");
+const { retryDelayMs } = require("./health.js");
 const path = require("path");
 const os = require("os");
 
@@ -26,6 +27,8 @@ module.exports = function (app) {
   let flushTimer = null;
   let pruneTimer = null;
   let stationIndexTimer = null;
+  let stationRetryTimer = null;
+  let stationIndexAttempts = 0;
 
   let dirPaths = new Map();
   let speedPaths = new Map();
@@ -109,6 +112,11 @@ module.exports = function (app) {
   async function refreshStationIndex() {
     try {
       stationIndex = await fetchStationIndex(); // { bySlug, byId }
+      if (stationRetryTimer) {
+        clearTimeout(stationRetryTimer);
+        stationRetryTimer = null;
+      }
+      stationIndexAttempts = 0;
       app.debug(`ViVa station index loaded: ${stationIndex.bySlug.size} slugs`);
       // Resolve any station IDs configured by the user
       for (const id of cfg.vivaStationIds) {
@@ -127,7 +135,20 @@ module.exports = function (app) {
         });
       }
     } catch (e) {
-      app.debug("ViVa station index fetch failed: " + e.message);
+      // Same reason as in standalone mode: the only other attempt is the
+      // daily refresh, so a failure at startup would cost a day of
+      // collection with nothing but a debug line to show for it.
+      stationIndexAttempts++;
+      const delay = retryDelayMs(stationIndexAttempts);
+      app.debug(
+        `ViVa station index fetch failed (attempt ${stationIndexAttempts}): ${e.message} — ` +
+          `retrying in ${Math.round(delay / 1000)}s`
+      );
+      if (cfg.locations.length === 0) {
+        app.setPluginError(`ViVa station index unavailable, no locations active: ${e.message}`);
+      }
+      if (stationRetryTimer) clearTimeout(stationRetryTimer);
+      stationRetryTimer = setTimeout(refreshStationIndex, delay);
     }
   }
 
@@ -180,7 +201,7 @@ module.exports = function (app) {
       autoDiscoverViva: options.autoDiscoverViva !== false,
       vivaStationIds: (options.vivaStationIds || []).map(Number).filter(Boolean),
       fetchIntervalHours: options.fetchIntervalHours || 3,
-      retentionDays: options.retentionDays || 14,
+      retentionDays: options.retentionDays || 400,
       verifyWindowDays: options.verifyWindowDays || 7,
     };
     app.debug("config: " + JSON.stringify(cfg));
@@ -336,7 +357,10 @@ module.exports = function (app) {
       if (timer) clearInterval(timer);
     }
     if (initialFetchTimer) clearTimeout(initialFetchTimer);
+    if (stationRetryTimer) clearTimeout(stationRetryTimer);
     fetchTimer = flushTimer = pruneTimer = stationIndexTimer = initialFetchTimer = null;
+    stationRetryTimer = null;
+    stationIndexAttempts = 0;
     for (const label of [...buckets.keys()]) flushBucket(label, true);
     unsubscribes.forEach((f) => f());
     unsubscribes = [];
@@ -404,7 +428,9 @@ module.exports = function (app) {
       retentionDays: {
         type: "number",
         title: "Archive retention (days)",
-        default: 14,
+        description:
+          "How long the raw forecast/observation ndjson is kept. 400 covers a full year plus margin, so a model's behaviour this spring can be compared with last spring. Roughly 1.3 MB per day per six stations.",
+        default: 400,
       },
       verifyWindowDays: {
         type: "number",

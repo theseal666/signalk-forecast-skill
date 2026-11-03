@@ -23,9 +23,11 @@ const RACE_BUCKETS = ["1h", "2h", "3h", "6h", "12h"]; // = now ∪ race horizons
 const METRIC_META = {
   score:        { unit: "%", lowerBetter: false, digits: 0, scale: 100 },
   dirMAE_deg:   { unit: "°", lowerBetter: true, digits: 1 },
-  dirBias_deg:  { unit: "°", lowerBetter: true, signed: true, digits: 1 },
+  dirBias_deg:  { unit: "°", lowerBetter: true, signed: true, digits: 1, centre: 0 },
   skill:        { unit: "", lowerBetter: false, digits: 2, diverging: true, halfScale: 1.0 },
   speedMAE_ms:  { unit: " m/s", lowerBetter: true, digits: 1 },
+  speedBias_ms: { unit: " m/s", lowerBetter: true, signed: true, digits: 1, centre: 0 },
+  speedGain:    { unit: "×", lowerBetter: true, digits: 2, centre: 1 },
   vectorRMSE_ms: { unit: " m/s", lowerBetter: true, digits: 1 },
 };
 
@@ -108,6 +110,7 @@ function summarize(model) {
   const matchScore = bavg(model, race, "score");
   const mae = bavg(model, race, "dirMAE_deg");
   const bias = bavg(model, race, "dirBias_deg");
+  const gain = bavg(model, race, "speedGain");
   const comp = model.composite || {};
   const catchRate = comp.obsEvents > 0 ? comp.hits / comp.obsEvents : null;
   let skillCross = null;
@@ -123,6 +126,7 @@ function summarize(model) {
     matchScore,
     mae,
     bias,
+    gain,
     hits: comp.hits || 0,
     obsEvents: comp.obsEvents || 0,
     catchRate,
@@ -149,6 +153,43 @@ function biasPhrase(bias) {
   return `reads ${n > 0 ? "+" : ""}${n}° (${n > 0 ? "right" : "left"})`;
 }
 
+// Gain is mean(observed) / mean(forecast). Above 1 the model reads low and you
+// multiply up; below 1 it reads high. Anything inside ±8% is not worth saying
+// out loud, so it reports as honest rather than as a correction to apply.
+function gainPhrase(gain) {
+  if (gain == null) return "";
+  if (Math.abs(gain - 1) < 0.08) return "speed about right";
+  const pct = Math.round(Math.abs(1 - gain) * 100);
+  return gain > 1 ? `reads ${pct}% light` : `reads ${pct}% heavy`;
+}
+
+// The imperative version for the recommendation card, where the point is what
+// to do about it rather than what it is.
+function gainCorrection(gain) {
+  if (gain == null || Math.abs(gain - 1) < 0.15) return "";
+  return ` Multiply its wind speed by <strong>${gain.toFixed(2)}×</strong> before picking sails.`;
+}
+
+// Why a station's numbers cannot be trusted, in the words of the check that
+// caught it.
+const QC_REASON_TEXT = {
+  "direction-stuck": "its wind direction has not moved at all over the window, so every model here is being scored against a value that never changes",
+  "speed-stuck": "its wind speed has not moved at all over the window",
+  "too-few-observations": "there are too few observations yet to judge anything",
+};
+
+function qcNotice(quality) {
+  if (!quality || quality.ok) return "";
+  const why = (quality.reasons || [])
+    .map((r) => QC_REASON_TEXT[r] || r)
+    .join(", and ");
+  const spread =
+    quality.dirSpread_deg != null
+      ? ` Direction spread is ${quality.dirSpread_deg.toFixed(1)}° over ${quality.nObs} observations.`
+      : "";
+  return `<div class="qc-warning"><strong>This station is not reporting usable wind.</strong> Nothing below is a verdict on any model, because ${why}.${spread} Check the station feed before reading anything into these numbers.</div>`;
+}
+
 // timingBiasMin > 0 means the model predicts shifts later than they actually
 // happen ("runs late"); < 0 means it calls them before they happen ("runs
 // early"). Catching the shift at all is what's scored — this is purely
@@ -165,6 +206,10 @@ function timingPhrase(timingBiasMin) {
 function renderReco(loc, summaries) {
   const el = document.getElementById("reco");
   el.innerHTML = "";
+  if (loc.quality && !loc.quality.ok) {
+    el.innerHTML = qcNotice(loc.quality);
+    return;
+  }
   const ranked = summaries.filter((s) => s.matchScore != null).sort((a, b) => b.matchScore - a.matchScore);
   if (ranked.length === 0) {
     el.innerHTML = `<div class="reco-card waiting">Collecting data — give it a couple of days per station.</div>`;
@@ -187,6 +232,8 @@ function renderReco(loc, summaries) {
       ? ` Apply a <strong>${Math.abs(Math.round(pick.bias))}° ${pick.bias > 0 ? "left" : "right"}</strong> correction before drawing laylines.`
       : "";
 
+  const gainCorr = gainCorrection(pick.gain);
+
   const catchTxt = pick.obsEvents > 0 ? `catches ${pick.hits}/${pick.obsEvents} shifts` : "few shifts to judge yet";
 
   el.innerHTML = `
@@ -195,14 +242,14 @@ function renderReco(loc, summaries) {
       <div class="reco-pick">${modelLabel(pick.model)}
         <span class="reco-score" style="color:${colorFor(1 - pick.matchScore)}">${Math.round(pick.matchScore * 100)}%</span>
       </div>
-      <div class="reco-why">≈${Math.round(pick.mae)}° average direction error, ${catchTxt}.${corr}${catchNote}</div>
+      <div class="reco-why">≈${Math.round(pick.mae)}° average direction error, ${catchTxt}.${corr}${gainCorr}${catchNote}</div>
     </div>`;
 }
 
 // ---------- Q1: best-match ranking with plain-language ----------
 function renderRanking(loc, summaries) {
   const el = document.getElementById("ranking");
-  el.innerHTML = "";
+  el.innerHTML = loc.quality && !loc.quality.ok ? qcNotice(loc.quality) : "";
   const ranked = summaries.filter((s) => s.matchScore != null).sort((a, b) => b.matchScore - a.matchScore);
   if (ranked.length === 0) {
     el.innerHTML = `<div class="empty">no verified pairs yet</div>`;
@@ -217,6 +264,11 @@ function renderRanking(loc, summaries) {
     if (s.bias != null && Math.abs(Math.round(s.bias)) >= 1) {
       parts.push(
         `<span title="Which way it leans on average. + = reads clockwise (right) of reality. Subtract this before laylines.">${biasPhrase(s.bias)}</span>`
+      );
+    }
+    if (s.gain != null) {
+      parts.push(
+        `<span title="Mean observed speed divided by mean forecast speed. Above 1 the model reads low, which is what the coarse global models do at an exposed station. Multiply the forecast speed by the factor shown in the recommendation.">${gainPhrase(s.gain)}</span>`
       );
     }
     if (s.obsEvents > 0) {
@@ -356,14 +408,20 @@ function renderDetail() {
       empty.textContent = "no verified pairs yet";
       bars.appendChild(empty);
     } else {
-      const maxMag = Math.max(...rows.map((r) => Math.abs(r.cell[currentMetric]))) || 1;
+      // A metric whose ideal value is not zero is judged by how far it sits
+      // from that value, not by how large it is. Speed gain is perfect at 1×,
+      // so 1.00 has to draw the shortest bar and 2.17 the longest.
+      const centre = meta.centre != null ? meta.centre : 0;
+      const devOf = (v) => Math.abs(v - centre);
+      const maxMag = Math.max(...rows.map((r) => devOf(r.cell[currentMetric]))) || 1;
       rows.sort((a, b) => {
         const va = a.cell[currentMetric], vb = b.cell[currentMetric];
+        if (meta.centre != null) return devOf(va) - devOf(vb);
         return meta.lowerBetter ? va - vb : vb - va;
       });
       rows.forEach((r) => {
         const v = r.cell[currentMetric];
-        const mag = Math.abs(v);
+        const mag = devOf(v);
         let barPct, badness, barLeft = null;
         if (meta.diverging) {
           const halfScale = meta.halfScale || 1.0;

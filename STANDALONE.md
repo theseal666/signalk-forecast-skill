@@ -100,12 +100,38 @@ curl -s -o /dev/null -w "%{http_code}\n" https://forecast.yourdomain.example/api
 
 If you ever need to take it offline quickly: `systemctl --user stop cloudflared-forecast-skill`.
 
+## Is it actually collecting?
+
+`GET /api/status` ends with a verdict:
+
+```json
+"health": { "ok": false, "problems": [
+  { "id": "station-index-unavailable", "detail": "the ViVa station index has never loaded, so no station could be resolved (fetch failed)" },
+  { "id": "no-locations", "detail": "no locations are active, so there is nothing to fetch or verify" }
+] }
+```
+
+Problems come cause before effect, so the first one is the one to act on.
+The ids are `station-index-unavailable`, `no-locations`, `never-fetched`,
+`fetch-stalled` and `nothing-archived`.
+
+This exists because the failure that matters here is a quiet one. The station
+index is fetched at startup and then daily, so a machine that starts the
+service before its network is up used to lose a full day of collection, with
+one line in the log and a `0 runs archived total, 0 errors` that reads like a
+quiet night rather than a dead service. The index fetch now retries on its
+own, backing off from 15 seconds to 10 minutes and settling there until it
+succeeds, and a fetch cycle with no locations says why instead of reporting a
+clean empty cycle.
+
 ## HTTP API
 
 Same shapes as the plugin, mounted at `/api/*` instead of
 `/plugins/forecast-skill/*`:
 
-- `GET /api/status`
+- `GET /api/status` — counters, pending observation buckets, the station
+  index's state, and a `health` verdict that names what is wrong rather than
+  leaving you to infer it from zeroes (see below).
 - `GET /api/stations` — ViVa station index (name/id/lat/lon), populated once
   `vivaStationIds` or `autoDiscoverViva` triggers a station-list fetch.
 - `GET /api/scoreboard`

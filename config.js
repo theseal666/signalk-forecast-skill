@@ -33,7 +33,7 @@ function loadConfig() {
     autoDiscoverViva: fileCfg.autoDiscoverViva !== false,
     vivaStationIds: (fileCfg.vivaStationIds || []).map(Number).filter(Boolean),
     fetchIntervalHours: fileCfg.fetchIntervalHours || 3,
-    retentionDays: fileCfg.retentionDays || 14,
+    retentionDays: fileCfg.retentionDays || 400,
     verifyWindowDays: fileCfg.verifyWindowDays || 7,
 
     // Optional: connect to a Signal K server as an ordinary WS client to

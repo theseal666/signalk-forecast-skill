@@ -426,6 +426,25 @@ main {
     padding: 16px 20px;
 }
 
+/* A station whose observations failed the quality gate. Deliberately louder
+   than the waiting state: waiting means not yet, this means do not believe
+   any of it. */
+.qc-warning {
+    background: linear-gradient(135deg, #2a1a12, #1d1310);
+    border: 1px solid #8a4a22;
+    border-left: 4px solid #e07b39;
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 14px;
+    color: #f0c9a8;
+    font-size: 0.92rem;
+    line-height: 1.5;
+}
+
+.qc-warning strong {
+    color: #ffb27a;
+}
+
 .reco-card.waiting {
     color: #9aa;
     border-color: #333;

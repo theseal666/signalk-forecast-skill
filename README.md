@@ -56,7 +56,9 @@ is now") — the honest baseline that separates real forecasting from noise.
 2. **Archive** — forecast runs and 10-minute circular-mean observations are
    written to append-only ndjson files in the plugin data directory
    (`forecasts/YYYY-MM-DD.ndjson`, `observations/YYYY-MM-DD.ndjson`).
-   Retention is 14 days by default.
+   Retention is 400 days by default, so a full year plus margin stays on
+   disk and this spring can be held against last spring. Reckon on roughly
+   1.3 MB per day for six stations and five models.
 
 3. **Pair & score** — as time passes, each forecast hour is matched to the
    nearest observation (±15 min) and scored on every metric (see below).
@@ -95,6 +97,8 @@ Metrics are computed over all pairs inside the selected rolling window (default 
 | **dirMAE** | ° | ≥ 0 | Lower | Relative (worst = full bar) |
 | **dirBias** | ° | −180 to +180 | Closer to 0 | Relative |
 | **speedMAE** | m/s | ≥ 0 | Lower | Relative |
+| **speedBias** | m/s | −∞ to +∞ | Closer to 0 | Relative to 0 |
+| **speedGain** | × | > 0 | Closer to 1 | Relative to 1× |
 | **vectorRMSE** | m/s | ≥ 0 | Lower | Relative |
 | **Skill** | — | −∞ to 1 | Higher | Relative |
 | **Composite** | % | 0–100 | Higher | Absolute 0–100 %, green=high |
@@ -180,6 +184,38 @@ Typical values: 0.5–1.5 m/s is good for a coastal station. Values above 2 m/s 
 
 ---
 
+### Speed bias and speed gain — m/s and ×
+
+speedMAE says how far off the speed was. It does not say in which direction,
+and that turns out to be where the largest usable correction hides.
+
+```
+speedBias = mean( forecast_speed_ms − observed_speed_ms )
+speedGain = mean( observed_speed_ms ) / mean( forecast_speed_ms )
+```
+
+A negative bias means the model reads low. The gain is the factor you
+multiply the forecast speed by to land on reality, and it is the one the
+webapp actually tells you to apply, because the under-reading scales with the
+wind: a global model that reads 45 % low in 8 m/s reads roughly 45 % low in
+14 m/s too, so a single factor holds across strengths where a fixed m/s
+offset would be wrong at both ends.
+
+The effect is a resolution artefact rather than a bad forecast. The coarse
+global models smooth the roughness contrast between land and water, so an
+exposed station in an archipelago sits in a grid cell that is largely land
+and gets a wind that has been slowed down by terrain that is not there. In
+these waters ECMWF IFS at 0.25° has run a gain of 1.8 at Skallen and KNMI
+Harmonie 2.2 at Mitholmarna, while GFS and MET Norway Nordic have stayed
+inside 1.06. A gain above roughly 1.15 is worth applying before choosing
+sails.
+
+The gain is reported as `null` rather than guessed when there are fewer than
+20 pairs in the bucket, or when the mean wind is under 1 m/s, since a ratio
+between two near-zero numbers is noise.
+
+---
+
 ### Vector RMSE (vectorRMSE) — m/s
 
 Root mean square error of the full wind vector. Punishes direction *and* speed errors together.
@@ -246,6 +282,65 @@ Only ≤ 48 h lead-time forecast hours are used (event prediction beyond 48 h is
 
 ---
 
+## Observation quality gate
+
+Everything here is scored against the observations, so a station that reports
+nonsense quietly poisons every number that depends on it. The failure that
+prompted this gate was not a loud one. A station kept delivering samples on
+time, with a wind speed that varied normally from calm to 23 m/s, while its
+direction sat at exactly north for two weeks. Nothing errored. All five
+models were duly scored against a value that never moved, which handed each
+of them 102 to 115 degrees of direction error, and since 90 degrees is the
+mean error of a random guess, the station was rating every model as worse
+than chance.
+
+So each location's observations now have to earn the right to judge a
+forecast. Inside the verification window the gate checks that there are at
+least 48 observations, roughly eight hours of ten-minute means, that the
+circular standard deviation of the direction is at least 2 degrees, and that
+the speed is not frozen on a single repeated value. Working stations in these
+waters spread over 55 to 86 degrees across a week, and a dead feed sits at
+zero, so the threshold catches the dead feed without ever questioning a real
+one.
+
+Each location in `/api/scoreboard` carries the verdict.
+
+```json
+"quality": { "ok": false, "reasons": ["direction-stuck"], "nObs": 823, "dirSpread_deg": 0.3 }
+```
+
+When `ok` is false the webapp replaces the recommendation with what is wrong
+and why, and puts the same notice above the ranking, rather than presenting a
+pick nobody should act on. The per-model numbers are still shown underneath,
+because hiding them would make the station look merely empty instead of
+broken.
+
+## Knowing it is still collecting
+
+The quality gate above guards the observations. This one guards the service
+itself, and it exists because the way this stops collecting is quiet rather
+than loud.
+
+The ViVa station index is fetched once at startup and then daily. Nothing
+resolves a station without it, and nothing is fetched or polled without a
+station, so a machine that starts the service before its network is ready
+used to lose a full day: one line in the log about a failed fetch, then
+`0 runs archived total, 0 errors` every cycle after it, which reads like a
+quiet night rather than a dead service.
+
+The index fetch now retries on its own, backing off from 15 seconds through
+10 minutes and holding there until it succeeds, in the plugin as well as
+standalone. A fetch cycle with no locations says why instead of reporting a
+clean empty cycle. And `GET /api/status` ends with a verdict naming what is
+wrong, cause before effect, so the first problem listed is the one to act on.
+
+```json
+"health": { "ok": false, "problems": [
+  { "id": "station-index-unavailable", "detail": "the ViVa station index has never loaded, so no station could be resolved (fetch failed)" },
+  { "id": "no-locations", "detail": "no locations are active, so there is nothing to fetch or verify" }
+] }
+```
+
 ## Installation
 
 ### As a Signal K plugin
@@ -284,7 +379,7 @@ plugin, or the ⚙ settings panel / `config.json` when run standalone:
 | Manual locations | — | Advanced: explicit label, lat/lon, and (plugin mode) SignalK paths. For boat instruments or non-ViVa sources; standalone, feed these via `POST /api/observations` instead. |
 | Models | 4 Open-Meteo models | ECMWF IFS 0.25°, GFS, ICON, MET Norway Nordic (KNMI Harmonie AROME also available) |
 | Fetch interval | 3 h | How often to re-download forecasts |
-| Retention | 14 days | How long to keep archived files |
+| Retention | 400 days | How long to keep archived files (~1.3 MB/day for six stations) |
 | Verification window | 7 days | Rolling window for the scoreboard |
 
 ![Plugin config — station number input and auto-discover toggle](IMG/config-station-numbers.png)
