@@ -317,3 +317,51 @@ test("computeScoreboard reports speed bias and the gain to multiply by", () => {
   assert.ok(Math.abs(cell.speedGain - 1.6) < 1e-9, "multiply the forecast by 1.6");
   assert.ok(Math.abs(cell.dirMAE_deg) < 1e-9, "direction was perfect throughout");
 });
+
+// Build a week of hourly observations and one run per hour per model.
+function week(models, obsSpeed) {
+  const t0 = Math.floor(1_000_000_000_000 / HOUR) * HOUR;
+  const observations = [];
+  const forecasts = [];
+  for (let i = 1; i <= 7 * 24; i++) {
+    const t = t0 + i * HOUR;
+    observations.push({ t, location: "x", dir: deg(200), speed: obsSpeed });
+    for (const [model, offset] of Object.entries(models)) {
+      const off = offset(i);
+      if (off == null) continue;
+      forecasts.push({
+        model,
+        location: "x",
+        runTime: t - HOUR,
+        hours: [{ t, dir: deg(200 + off), speed: obsSpeed }],
+      });
+    }
+  }
+  return computeScoreboard({ forecasts, observations, now: t0 + 8 * 24 * HOUR, windowDays: 9 }).locations[0];
+}
+
+const bucket1h = (loc, model) =>
+  loc.models.find((m) => m.model === model).buckets.find((b) => b.id === "1h");
+
+test("light air counts for speed but not for direction", () => {
+  const loc = week({ a: () => 90 }, 2);
+  const b = bucket1h(loc, "a");
+  assert.ok(b.n > 0);
+  assert.strictEqual(b.nDir, 0);
+  assert.strictEqual(b.dirMAE_deg, null);
+  assert.strictEqual(b.score, null);
+  assert.strictEqual(b.speedMAE_ms, 0);
+});
+
+test("models are compared on the hours they all have", () => {
+  const loc = week({ a: () => 0, b: (i) => (i % 2 ? 10 : null) }, 6);
+  assert.strictEqual(bucket1h(loc, "a").n, bucket1h(loc, "b").n);
+});
+
+test("a steady gap separates models, a see-saw one is too close to call", () => {
+  const day = (i) => Math.floor(i / 24);
+  const clear = week({ a: () => 0, b: () => 30 }, 6).verdicts.race.models;
+  assert.deepStrictEqual(clear.map((m) => [m.model, m.tied]), [["a", true], ["b", false]]);
+  const close = week({ a: (i) => (day(i) % 2 ? 5 : 20), b: (i) => (day(i) % 2 ? 22 : 5) }, 6).verdicts.race.models;
+  assert.ok(close.every((m) => m.tied));
+});

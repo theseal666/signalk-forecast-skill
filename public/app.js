@@ -104,10 +104,23 @@ function bavg(model, ids, key) {
   return n ? s / n : null;
 }
 
+// Server-side verdict for one horizon: models ranked, `tied` marking those
+// that cannot be told apart from the leader.
+function verdictFor(loc, key) {
+  return (loc.verdicts && loc.verdicts[key]) || null;
+}
+
+function listNames(models) {
+  const names = models.map((m) => modelLabel(m.model));
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 // Distil one model into the numbers the plain-language summary needs.
-function summarize(model) {
+function summarize(model, loc) {
   const race = RACE_BUCKETS;
-  const matchScore = bavg(model, race, "score");
+  const verdict = verdictFor(loc, "race");
+  const row = verdict && verdict.models.find((m) => m.model === model.model);
+  const matchScore = row ? row.score : null;
   const mae = bavg(model, race, "dirMAE_deg");
   const bias = bavg(model, race, "dirBias_deg");
   const gain = bavg(model, race, "speedGain");
@@ -124,6 +137,8 @@ function summarize(model) {
   return {
     model: model.model,
     matchScore,
+    tied: row ? row.tied : false,
+    days: verdict ? verdict.days : 0,
     mae,
     bias,
     gain,
@@ -133,17 +148,6 @@ function summarize(model) {
     timingBiasMin: comp.dirTimingBiasMin,
     skillCross,
   };
-}
-
-// Best model over a horizon by match score. Returns {model, v} or null.
-function bestOver(loc, ids) {
-  let best = null;
-  for (const m of loc.models) {
-    const v = bavg(m, ids, "score");
-    if (v == null) continue;
-    if (!best || v > best.v) best = { model: m.model, v };
-  }
-  return best;
 }
 
 function biasPhrase(bias) {
@@ -236,6 +240,18 @@ function renderReco(loc, summaries) {
 
   const catchTxt = pick.obsEvents > 0 ? `catches ${pick.hits}/${pick.obsEvents} shifts` : "few shifts to judge yet";
 
+  const tied = ranked.filter((s) => s.tied);
+  if (tied.length > 1) {
+    el.innerHTML = `
+    <div class="reco-card waiting">
+      <div class="reco-eyebrow">${loc.label}</div>
+      <div class="reco-pick">Too close to call</div>
+      <div class="reco-why">${listNames(tied)} cannot be told apart on ${pick.days} day${pick.days === 1 ? "" : "s"} of data.
+      ${modelLabel(pick.model)} is nominally ahead with ≈${Math.round(pick.mae)}° direction error.${corr}${gainCorr}${catchNote}</div>
+    </div>`;
+    return;
+  }
+
   el.innerHTML = `
     <div class="reco-card">
       <div class="reco-eyebrow">Recommended for ${loc.label}</div>
@@ -259,7 +275,7 @@ function renderRanking(loc, summaries) {
     const pct = Math.round(s.matchScore * 100);
     const parts = [];
     parts.push(
-      `<span title="Average distance between forecast and observed wind direction, over 3–24 h lead. Smaller is better.">≈${Math.round(s.mae)}° off</span>`
+      `<span title="Average distance between forecast and observed wind direction, up to 12 h lead, hours with at least 5 knots measured. Smaller is better.">≈${Math.round(s.mae)}° off</span>`
     );
     if (s.bias != null && Math.abs(Math.round(s.bias)) >= 1) {
       parts.push(
@@ -288,15 +304,15 @@ function renderRanking(loc, summaries) {
     );
 
     const row = document.createElement("div");
-    row.className = "rank-card" + (i === 0 ? " top" : "");
+    row.className = "rank-card" + (s.tied ? " top" : "");
     row.innerHTML = `
-      <div class="rank-pos">${i + 1}</div>
+      <div class="rank-pos">${s.tied ? 1 : i + 1}</div>
       <div class="rank-body">
         <div class="rank-name">${modelLabel(s.model)}</div>
         <div class="rank-summary">${parts.join(" · ")}</div>
         <div class="rank-bar"><div class="rank-fill" style="width:${Math.max(3, pct)}%;background:${colorFor(1 - s.matchScore)}"></div></div>
       </div>
-      <div class="rank-score" title="Match score: 100% = perfect, 0% = no better than a random guess (90° average error). Averaged over 3–24 h lead.">${pct}<span>%</span></div>`;
+      <div class="rank-score" title="Match score: 100% = perfect, 0% = no better than a random guess (90° average error). Up to 12 h lead, same hours for every model. Models sharing place 1 are too close to call.">${pct}<span>%</span></div>`;
     el.appendChild(row);
   });
 }
@@ -305,8 +321,12 @@ function renderRanking(loc, summaries) {
 function renderHorizon(loc) {
   const el = document.getElementById("horizon");
   el.innerHTML = "";
-  const picks = HORIZONS.map((h) => ({ ...h, best: bestOver(loc, h.ids) }));
-  if (picks.every((p) => !p.best)) {
+  const picks = HORIZONS.map((h) => {
+    const v = verdictFor(loc, h.id);
+    return { ...h, tied: v ? v.models.filter((m) => m.tied) : [] };
+  });
+  const judged = picks.filter((p) => p.tied.length);
+  if (judged.length === 0) {
     el.innerHTML = `<div class="empty">not enough data across horizons yet</div>`;
     return;
   }
@@ -316,23 +336,26 @@ function renderHorizon(loc) {
   picks.forEach((p) => {
     const chip = document.createElement("div");
     chip.className = "horizon-chip";
-    const who = p.best
-      ? `<strong>${modelLabel(p.best.model)}</strong> <span class="hz-score">${Math.round(p.best.v * 100)}%</span>`
-      : "—";
+    let who = "—";
+    if (p.tied.length === 1) {
+      who = `<strong>${modelLabel(p.tied[0].model)}</strong> <span class="hz-score">${Math.round(p.tied[0].score * 100)}%</span>`;
+    } else if (p.tied.length > 1) {
+      who = `<strong>Too close to call</strong> <span class="hz-score">${listNames(p.tied)}</span>`;
+    }
     chip.innerHTML = `<div class="hz-label">${p.label}</div><div class="hz-pick">${who}</div>`;
     chips.appendChild(chip);
   });
   el.appendChild(chips);
 
-  const models = picks.filter((p) => p.best).map((p) => p.best.model);
-  const allSame = models.every((m) => m === models[0]);
+  // A model that is at or level with the top at every horizon needs no switch.
+  const steady = judged[0].tied.filter((m) =>
+    judged.every((p) => p.tied.some((x) => x.model === m.model))
+  );
   const verdict = document.createElement("div");
   verdict.className = "horizon-verdict";
-  if (allSame) {
-    verdict.innerHTML = `★ <strong>${modelLabel(models[0])}</strong> is best across every horizon — no reason to switch mid-race.`;
-  } else {
-    verdict.innerHTML = `The best model changes with horizon — trust the "Now" pick for the start, and re-check the day before.`;
-  }
+  verdict.innerHTML = steady.length
+    ? `★ ${listNames(steady)} ${steady.length === 1 ? "is" : "are"} at or level with the best at every horizon. No reason to switch mid-race.`
+    : `The best model changes with horizon. Trust the "Now" pick for the start, and re-check the day before.`;
   el.appendChild(verdict);
 }
 
@@ -437,7 +460,7 @@ function renderDetail() {
           badness = meta.lowerBetter ? mag / maxMag : 1 - Math.max(0, Math.min(1, v));
         }
         bars.appendChild(
-          makeBarLine(modelLabel(r.model), barPct, colorFor(badness), formatValue(v, meta), `n=${r.cell.n}`, barLeft)
+          makeBarLine(modelLabel(r.model), barPct, colorFor(badness), formatValue(v, meta), `n=${/^(dir|skill|score)/.test(currentMetric) ? r.cell.nDir : r.cell.n}`, barLeft)
         );
       });
     }
@@ -716,7 +739,7 @@ function renderTracks() {
 function render() {
   const loc = locationEntry();
   if (!scoreboard || !loc) return;
-  const summaries = loc.models.map(summarize);
+  const summaries = loc.models.map((m) => summarize(m, loc));
   renderReco(loc, summaries);
   renderRanking(loc, summaries);
   renderHorizon(loc);

@@ -375,19 +375,37 @@ function attributeRunTimes(forecasts) {
   return sorted;
 }
 
+// Below this measured speed the wind direction is mostly noise, so those hours
+// count for speed but not for direction. The cut is on the observation only:
+// cutting on each model's own forecast would give every model different hours.
+const DIR_MIN_SPEED_MS = 5 * 0.514444; // 5 knots
+
+const directionCounts = (obs) =>
+  typeof obs.speed !== "number" || obs.speed >= DIR_MIN_SPEED_MS;
+
+const matchScoreFrom = (nDir, sumDirScore, nSpeed, sumSpeedScore) => {
+  if (!nDir) return null; // no usable direction, so no match score either
+  const dir = sumDirScore / nDir;
+  return nSpeed ? 0.7 * dir + 0.3 * (sumSpeedScore / nSpeed) : dir;
+};
+
 // Reduce a bucket's deduplicated (valid-time -> pair) map into aggregate stats.
 function reduceCell(pairMap) {
-  let n = 0, sumAbs = 0, sumSigned = 0, sumDirScore = 0;
+  let n = 0, nDir = 0, sumAbs = 0, sumSigned = 0, sumDirScore = 0;
   let nSpeed = 0, sumSpeedAbs = 0, sumSpeedScore = 0, sumVec2 = 0;
   let sumSpeedSigned = 0, sumFSpeed = 0, sumOSpeed = 0;
   let nPersist = 0, sumPersistAbs = 0;
   for (const p of pairMap.values()) {
     const dErr = normalize(p.fDir - p.o.dir);
     const dErrDeg = (Math.abs(dErr) * 180) / Math.PI;
+    const useDir = directionCounts(p.o);
     n++;
-    sumAbs += Math.abs(dErr);
-    sumSigned += dErr;
-    sumDirScore += Math.max(0, 1 - dErrDeg / 90);
+    if (useDir) {
+      nDir++;
+      sumAbs += Math.abs(dErr);
+      sumSigned += dErr;
+      sumDirScore += Math.max(0, 1 - dErrDeg / 90);
+    }
     if (p.fSpeed != null && typeof p.o.speed === "number") {
       const sErr = Math.abs(p.fSpeed - p.o.speed);
       nSpeed++;
@@ -400,17 +418,103 @@ function reduceCell(pairMap) {
       const dy = p.fSpeed * Math.cos(p.fDir) - p.o.speed * Math.cos(p.o.dir);
       sumVec2 += dx * dx + dy * dy;
     }
-    if (p.baseObs) {
+    if (useDir && p.baseObs) {
       nPersist++;
       sumPersistAbs += Math.abs(normalize(p.baseObs.dir - p.o.dir));
     }
   }
   return {
-    n, sumAbs, sumSigned, sumDirScore,
+    n, nDir, sumAbs, sumSigned, sumDirScore,
     nSpeed, sumSpeedAbs, sumSpeedScore, sumVec2,
     sumSpeedSigned, sumFSpeed, sumOSpeed,
     nPersist, sumPersistAbs,
   };
+}
+
+// ---------- same hours for every model ----------
+// cellsByModel: model -> BUCKETS.map(Map<validTime, pair>). Within a bucket,
+// keep only the hours that every model with data in that bucket has, so no
+// model wins by having been absent on a hard day.
+function keepCommonHours(cellsByModel) {
+  BUCKETS.forEach((_, i) => {
+    const maps = [...cellsByModel.values()].map((c) => c[i]).filter((m) => m.size);
+    const common = maps.length
+      ? [...maps[0].keys()].filter((t) => maps.every((m) => m.has(t)))
+      : [];
+    const keep = new Set(common);
+    for (const m of maps) for (const t of [...m.keys()]) if (!keep.has(t)) m.delete(t);
+  });
+}
+
+// ---------- too close to call ----------
+const HORIZON_GROUPS = {
+  race: ["1h", "2h", "3h", "6h", "12h"],
+  now: ["1h", "2h", "3h"],
+  morning: ["6h", "12h"],
+  before: ["24h", "2d"],
+};
+const VERDICT_MIN_DAYS = 5;
+// two-sided 95 % Student t, indexed by degrees of freedom
+const T95 = [0, 12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23,
+  2.20, 2.18, 2.16, 2.14, 2.13, 2.12, 2.11, 2.10, 2.09, 2.09];
+
+function groupScore(pairs) {
+  const c = reduceCell(pairs);
+  return matchScoreFrom(c.nDir, c.sumDirScore, c.nSpeed, c.sumSpeedScore);
+}
+
+// Rank the models over one horizon and mark those that cannot be told apart
+// from the leader. Errors within a day are strongly correlated, so the day is
+// the unit: `tied` unless the 95 % interval of the daily score difference to
+// the leader lies entirely above zero.
+function horizonVerdict(cellsByModel, ids) {
+  const idx = ids.map((id) => BUCKETS.findIndex((b) => b.id === id));
+  const rows = [];
+  for (const [model, cells] of cellsByModel) {
+    const all = new Map();
+    const days = new Map();
+    for (const i of idx) {
+      for (const [t, p] of cells[i]) {
+        const key = `${i}|${t}`;
+        const day = Math.floor(t / 86400000);
+        all.set(key, p);
+        if (!days.has(day)) days.set(day, new Map());
+        days.get(day).set(key, p);
+      }
+    }
+    const score = groupScore(all);
+    if (score == null) continue;
+    const daily = new Map();
+    for (const [day, pairs] of days) {
+      const s = groupScore(pairs);
+      if (s != null) daily.set(day, s);
+    }
+    rows.push({ model, score, n: all.size, daily });
+  }
+  rows.sort((a, b) => b.score - a.score);
+  if (!rows.length) return null;
+
+  const lead = rows[0];
+  const models = rows.map((r) => {
+    const diff = [...lead.daily]
+      .filter(([day]) => r.daily.has(day))
+      .map(([day, s]) => s - r.daily.get(day));
+    let tied = true;
+    if (r !== lead && diff.length >= VERDICT_MIN_DAYS) {
+      const mean = diff.reduce((a, b) => a + b, 0) / diff.length;
+      const variance =
+        diff.reduce((a, b) => a + (b - mean) ** 2, 0) / (diff.length - 1);
+      const t = T95[diff.length - 1] || 1.96;
+      tied = mean - t * Math.sqrt(variance / diff.length) <= 0;
+    }
+    return { model: r.model, score: r.score, n: r.n, tied };
+  });
+  // Shared first place is unbroken from the top: a model ranked above one that
+  // is level with the leader is shown as level too, never below it.
+  for (let i = models.length - 2; i >= 0; i--) {
+    if (models[i + 1].tied) models[i].tied = true;
+  }
+  return { days: lead.daily.size, models };
 }
 
 // ---------- observation quality gate ----------
@@ -587,7 +691,11 @@ function computeScoreboard({ forecasts, observations, now, windowDays }) {
       (o) => o.t >= windowStart && o.t <= now
     );
     const rcModels = rawCounts.get(loc);
+    keepCommonHours(models);
     const entry = { label: loc, quality: assessObsQuality(obsPts), models: [] };
+    entry.verdicts = Object.fromEntries(
+      Object.entries(HORIZON_GROUPS).map(([k, ids]) => [k, horizonVerdict(models, ids)])
+    );
     for (const [model, cells] of models) {
       const seriesKey = `${loc}|${model}`;
       const seriesMap = forecastSeries.get(seriesKey);
@@ -601,26 +709,21 @@ function computeScoreboard({ forecasts, observations, now, windowDays }) {
         composite: computeComposite(obsPts, fcstPts),
         buckets: cells.map((pairMap, i) => {
           const c = reduceCell(pairMap);
-          const dirMAE = c.n ? c.sumAbs / c.n : null;
+          const dirMAE = c.nDir ? c.sumAbs / c.nDir : null;
           const persistMAE = c.nPersist ? c.sumPersistAbs / c.nPersist : null;
           const dirSkill = dirMAE != null && persistMAE ? 1 - dirMAE / persistMAE : null;
           const speedMAE = c.nSpeed ? c.sumSpeedAbs / c.nSpeed : null;
-          // M6 weighted score: 0.7 × dir_score + 0.3 × speed_score
-          // dir_score = mean(1 - |err°|/180),  speed_score = mean(1 - |err_ms|/5)
-          // Falls back to direction-only when speed data is absent.
-          const dirScore = c.n ? c.sumDirScore / c.n : null;
-          const speedScore = c.nSpeed ? c.sumSpeedScore / c.nSpeed : null;
-          const score =
-            dirScore != null && speedScore != null
-              ? 0.7 * dirScore + 0.3 * speedScore
-              : dirScore;
+          // 0.7 × direction + 0.3 × speed. Direction is averaged over the
+          // hours with enough wind to have one, speed over all hours.
+          const score = matchScoreFrom(c.nDir, c.sumDirScore, c.nSpeed, c.sumSpeedScore);
           return {
             id: BUCKETS[i].id,
             n: c.n,           // deduped — honest independent-ish sample count
+            nDir: c.nDir,     // of those, hours with ≥ 5 kn to judge direction on
             nRaw: raw[i],     // pre-dedup pairs (for transparency/debugging)
             score,
             dirMAE_deg: dirMAE != null ? toDeg(dirMAE) : null,
-            dirBias_deg: c.n ? toDeg(c.sumSigned / c.n) : null,
+            dirBias_deg: c.nDir ? toDeg(c.sumSigned / c.nDir) : null,
             speedMAE_ms: speedMAE,
             speedBias_ms: c.nSpeed ? c.sumSpeedSigned / c.nSpeed : null,
             speedGain: speedGainFrom(c.nSpeed, c.sumFSpeed, c.sumOSpeed),
@@ -697,6 +800,7 @@ module.exports = {
   assessObsQuality,
   circularSpreadDeg,
   speedGainFrom,
+  DIR_MIN_SPEED_MS,
   bucketIndexForLead,
   nearestObs,
   unwrapDir,

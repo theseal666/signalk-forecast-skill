@@ -86,6 +86,16 @@ is now") — the honest baseline that separates real forecasting from noise.
 
 ## Metrics reference
 
+Three rules apply before any model is compared with another:
+
+- **Light air has no direction.** Hours with less than 5 knots measured count
+  for wind speed but not for direction error, bias, skill or match score.
+- **Same hours for every model.** Within a lead-time bucket only the hours that
+  all models with data there have are scored.
+- **Too close to call.** A model only ranks below the leader when the 95 %
+  interval of the daily score difference is clear of zero, over at least five
+  days. Otherwise they share first place and the app says so.
+
 Every verified forecast hour contributes one (forecast, observation) pair.
 Metrics are computed over all pairs inside the selected rolling window (default 7 days).
 
