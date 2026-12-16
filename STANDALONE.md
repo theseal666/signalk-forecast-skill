@@ -143,7 +143,9 @@ Same shapes as the plugin, mounted at `/api/*` instead of
   that serves a station (its own, or the nearest selected one within 60 km),
   its readings, each model's pressure forecast and the 3 h trend
   (`steady`, `fall`, `fast-fall`, `very-fast-fall` and the same for `rise`,
-  or `unknown` when the barometer is quiet or has under 90 minutes of data).
+  or `unknown` when the barometer is quiet or has under 90 minutes of data),
+  and `outlook`, the pressure falls the models expect, grouped across models
+  with `agree`/`of` and a `confidence` of `high`, `medium` or `low`.
 - `GET /api/models` — new; available Open-Meteo models + currently selected.
 - `GET /api/config` / `PUT /api/config` — new; read/update
   `vivaStationIds`, `models`, `fetchIntervalHours`, `retentionDays`,

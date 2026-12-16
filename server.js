@@ -10,7 +10,7 @@ const path = require("path");
 const { loadConfig, saveConfig } = require("./config.js");
 const createStore = require("./store.js");
 const openMeteo = require("./providers/openMeteo.js");
-const { circularMeanFromSums, computeScoreboard, buildCurves, pressureTrend } = require("./verify.js");
+const { circularMeanFromSums, computeScoreboard, buildCurves, pressureTrend, pressureOutlook } = require("./verify.js");
 const { fetchStationIndex, fetchStationSamples } = require("./vivaLocations.js");
 const { retryDelayMs, describeHealth } = require("./health.js");
 
@@ -557,6 +557,7 @@ const server = http.createServer(async (req, res) => {
         observed,
         models,
         trend: pressureTrend(observed.map((o) => ({ t: o.t, hpa: o.p })), now),
+        outlook: pressureOutlook(models, now, futureHours),
       });
     }
 

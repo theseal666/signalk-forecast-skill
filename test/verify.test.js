@@ -420,3 +420,53 @@ test("buildCurves keeps the re-served copy that carries pressure", () => {
   const c = buildCurves({ forecasts, observations: [], location: "x", now: t + 5 * HOUR, pastHours: 6, futureHours: 6 });
   assert.strictEqual(c.models.m[0].p, 1004.2);
 });
+
+const { pressureOutlook, fallEpisodes } = require("../verify.js");
+
+// hourly pressure: flat 1010, then a fall of `rate` hPa per 3 h centred on `at`
+function pressureWithFall(t0, hours, at, rate, width = 6) {
+  const pts = [];
+  let p = 1010;
+  for (let i = 0; i < hours; i++) {
+    const t = t0 + i * HOUR;
+    if (Math.abs(i - at) <= width / 2) p += rate / 3;
+    pts.push({ t, p });
+  }
+  return pts;
+}
+
+test("fallEpisodes finds one fall, its steepest hour and where the fast part starts", () => {
+  const t0 = Math.floor(1_800_000_000_000 / HOUR) * HOUR;
+  const eps = fallEpisodes(pressureWithFall(t0, 60, 30, -4.5));
+  assert.strictEqual(eps.length, 1);
+  assert.ok(eps[0].rate <= -4.4);
+  assert.ok(eps[0].onsetStrong != null && eps[0].onsetStrong <= eps[0].peak);
+  assert.strictEqual(fallEpisodes(pressureWithFall(t0, 60, 30, -0.3)).length, 0);
+});
+
+test("pressureOutlook groups models by time and grades agreement", () => {
+  const t0 = Math.floor(1_800_000_000_000 / HOUR) * HOUR;
+  const now = t0 + 2 * HOUR;
+  const four = {
+    a: pressureWithFall(t0, 60, 30, -4.5),
+    b: pressureWithFall(t0, 60, 31, -4.0),
+    c: pressureWithFall(t0, 60, 29, -4.8),
+    d: pressureWithFall(t0, 60, 30, -4.2),
+  };
+  const sure = pressureOutlook(four, now, 48);
+  assert.strictEqual(sure.length, 1);
+  assert.strictEqual(sure[0].agree, 4);
+  assert.strictEqual(sure[0].confidence, "high");
+  assert.strictEqual(sure[0].level, "fast-fall");
+
+  const split = pressureOutlook({ ...four, c: pressureWithFall(t0, 60, 30, -0.2), d: pressureWithFall(t0, 60, 30, -0.2) }, now, 48);
+  assert.strictEqual(split[0].agree, 2);
+  assert.strictEqual(split[0].confidence, "medium");
+
+  const lone = pressureOutlook({ ...four, b: pressureWithFall(t0, 60, 30, 0), c: pressureWithFall(t0, 60, 30, 0), d: pressureWithFall(t0, 60, 30, 0) }, now, 48);
+  assert.strictEqual(lone[0].confidence, "low");
+
+  const far = pressureWithFall(t0, 120, 100, -4.5);
+  assert.strictEqual(pressureOutlook({ a: far }, now, 48).length, 0, "a fall beyond the horizon is not announced");
+  assert.strictEqual(pressureOutlook({}, now, 48).length, 0);
+});

@@ -85,6 +85,12 @@ is now") — the honest baseline that separates real forecasting from noise.
      the wind has moved. Pressure comes with any selected station that has a
      barometer (marked "tryck" in the station picker, 15 of 185 stations);
      a station without one borrows the nearest barometer within 60 km.
+   - **Pressure outlook** — the next fall of 1.6 hPa in 3 h or more, with
+     time, size and how many of the four models with pressure agree. Three or
+     more agreeing is shown as sure, two as even odds, one alone is left out.
+     Checked on four months at Vinga: when all four put a fall at the same
+     time a day ahead it happened in 14 of 15 cases, timing right to about an
+     hour.
    - **Reason to switch mid-race?** — best model by horizon (now / morning /
      day-before); if it flips, that's your signal.
    - **Advanced** (collapsible) — the full per lead-time metric chart.
@@ -450,5 +456,6 @@ Högarna and near-zero at Vinga, that is a local Kattegat coastal jet effect
 
 - **M4** — SMHI and met.no Locationforecast adapters, SignalK path publishing, npm release
 - **M7** — tab layout: Score / Detail / Tracks with URL-hash state
-- **M11, rest** — score each model on when it expects the pressure fall (the
-  reserved baro slot in the composite); see the design note in [PLAN.md](PLAN.md)
+- **M11, rest** — feed the outlook into the composite's reserved baro slot, and
+  test on more systems whether a confident fall predicts the wind; see the
+  design note in [PLAN.md](PLAN.md)

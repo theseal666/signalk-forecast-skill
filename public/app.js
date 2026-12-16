@@ -763,6 +763,70 @@ function renderPressureAlert(data) {
   el.appendChild(div);
 }
 
+const OUTLOOK_SIZE_TEXT = {
+  fall: "falls",
+  "fast-fall": "falls fast",
+  "very-fast-fall": "falls very fast",
+};
+
+function clockText(t) {
+  return `${formatSwedishDate(t)} ${formatSwedishTime(t).slice(0, 5)}`;
+}
+
+// Three of four models or more, a day ahead, was right about eight times in
+// ten with the time right to about an hour. Two of four about every other
+// time. One model alone is not shown.
+function renderPressureOutlook(data) {
+  const el = document.getElementById("pressure-outlook");
+  el.innerHTML = "";
+  const events = (data.outlook || []).filter((e) => e.confidence !== "low");
+  const alone = (data.outlook || []).length - events.length;
+  const ofModels = (data.outlook && data.outlook[0] && data.outlook[0].of) || Object.keys(data.models).length;
+  if (events.length === 0) {
+    el.innerHTML = `<div class="outlook-hint">No pressure fall of 1.6 hPa in 3 h or more is agreed on by the models for the next ${TRACK_FUTURE_HOURS} hours (${ofModels} models${alone ? `, ${alone} single-model signal${alone > 1 ? "s" : ""} not shown` : ""}).</div>`;
+    return;
+  }
+  events.forEach((e) => {
+    const row = document.createElement("div");
+    row.className = "outlook-row " + e.confidence;
+    const size = `${Math.abs(e.rate).toFixed(1)} hPa in 3 h`;
+    const conf =
+      e.confidence === "high"
+        ? "models agree, usually right to within an hour"
+        : "models split, about even odds";
+    row.innerHTML =
+      `<span class="when">${clockText(e.peak)}</span>` +
+      `<span>pressure ${OUTLOOK_SIZE_TEXT[e.level]}, about ${size}</span>` +
+      `<span class="conf">${e.agree} of ${e.of} models · ${conf}</span>`;
+    el.appendChild(row);
+    if (e.confidence === "high" && e.level !== "fall" && e.onsetStrong != null) {
+      const hint = document.createElement("div");
+      hint.className = "outlook-hint";
+      hint.textContent = `The fast part starts around ${formatSwedishTime(e.onsetStrong).slice(0, 5)}. At Vinga this autumn the wind peaked about 5 hours after a fast fall began (four systems, a rule of thumb and not a forecast).`;
+      el.appendChild(hint);
+    }
+  });
+  if (alone) {
+    const hint = document.createElement("div");
+    hint.className = "outlook-hint";
+    hint.textContent = `${alone} further fall${alone > 1 ? "s are" : " is"} shown by a single model only and left out. One model alone has been right about one time in five.`;
+    el.appendChild(hint);
+  }
+}
+
+// A confident fall within a day and a half goes up top with the other alerts.
+function renderOutlookBanner(data) {
+  const el = document.getElementById("pressure-alert");
+  const soon = (data.outlook || []).find(
+    (e) => e.confidence === "high" && e.peak - Date.now() <= 36 * 3600000
+  );
+  if (!soon) return;
+  const div = document.createElement("div");
+  div.className = "pressure-alert " + (soon.level === "fall" ? "" : "strong");
+  div.innerHTML = `<strong>Pressure fall expected around ${clockText(soon.peak)}</strong>: about ${Math.abs(soon.rate).toFixed(1)} hPa in 3 h, ${soon.agree} of ${soon.of} models agree. Earlier than that it is worth reading the wind forecast again.`;
+  el.appendChild(div);
+}
+
 function renderPressure() {
   if (!currentLocation) return;
   const myRequest = ++pressureRequestId;
@@ -787,6 +851,8 @@ function renderPressure() {
       const where = data.source.distKm < 1 ? data.source.name : `${data.source.name}, ${Math.round(data.source.distKm)} km from this station`;
       document.getElementById("track-title-pressure").textContent = `Pressure (hPa) · ${where}${trendText}`;
       note.textContent = "Model lines are mean sea level pressure. Read the shape and the timing of a fall, not the exact level.";
+      renderPressureOutlook(data);
+      renderOutlookBanner(data);
       renderTrackChart("track-svg-pressure", "track-scroll-pressure", data, (p) => p.p, {
         isAngle: false,
         formatY: (v) => v.toFixed(0),

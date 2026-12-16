@@ -467,6 +467,25 @@ sample already coming back from a call we already make.
   components are scored today — did the model predict the pressure
   drop's timing and magnitude.
 
+**Result of testing the idea (2026-12-16).** Against SMHI's pressure at Vinga
+A, 2026-08-08 to 2026-12-16, there were 33 falls of 1.6 hPa per 3 h or more and
+6 of 3.6 or more. The models find them all and place them well: at 48 h ECMWF
+and MET Norway are right to within about an hour, and every model found all
+six strong falls even at 72 h. They differ in false alarms (at 48 h ECMWF 4 of
+32, GFS 13 of 39), not in timing, so a timing score would tie. That is why M11
+ships a pressure outlook graded by how many models agree, not a ranking.
+Agreement a day ahead: 4 of 4 right 14 of 15 (within 6 h), 3 of 4 right 6 of 9,
+2 of 4 right 7 of 15, 1 of 4 right 6 of 21.
+
+Wind after a fast fall (five falls, four systems, four stations, observed wind
+from 2026-10-20): the wind peaked at 1.5 times its earlier speed against 1.3
+in ordinary windows, the largest direction change was 74° against 40°, and
+the peak came about 5 hours after the fall began. Too few systems to call it
+more than a rule of thumb. Only 11 % of the 40° shifts at Vinga came with a
+fast fall nearby, so pressure is a warning for fronts and hard gusts, not a
+general shift detector. Not yet done: use the outlook in the composite's baro
+slot, and re-run the wind comparison when there are ten or more systems.
+
 ### Design note — international observation sources (future)
 
 ViVa covers Sweden well. The same observation-source pattern can be extended
