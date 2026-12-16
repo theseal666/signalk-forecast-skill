@@ -78,6 +78,13 @@ is now") — the honest baseline that separates real forecasting from noise.
      station: solid line = observed (stops at "now"), dotted colored line per
      model continuing into the forecast horizon. Clock-aligned midnight/noon
      markers, hover for exact values.
+   - **Pressure** — a banner when the barometer is falling or rising fast
+     (WMO limits for a 3 h change: 1.6 hPa falling, 3.6 fast, 6.0 very fast),
+     and a pressure chart with each model's forecast next to the reading.
+     A fall like that is often the first sign of a front or a blow, before
+     the wind has moved. Pressure comes with any selected station that has a
+     barometer (marked "tryck" in the station picker, 15 of 185 stations);
+     a station without one borrows the nearest barometer within 60 km.
    - **Reason to switch mid-race?** — best model by horizon (now / morning /
      day-before); if it flips, that's your signal.
    - **Advanced** (collapsible) — the full per lead-time metric chart.
@@ -443,6 +450,5 @@ Högarna and near-zero at Vinga, that is a local Kattegat coastal jet effect
 
 - **M4** — SMHI and met.no Locationforecast adapters, SignalK path publishing, npm release
 - **M7** — tab layout: Score / Detail / Tracks with URL-hash state
-- **M11** — air pressure ingestion + fast-drop trend alert (barometer as an
-  early tell, independent of model verification); see the design note in
-  [PLAN.md](PLAN.md)
+- **M11, rest** — score each model on when it expects the pressure fall (the
+  reserved baro slot in the composite); see the design note in [PLAN.md](PLAN.md)

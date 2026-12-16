@@ -139,6 +139,11 @@ Same shapes as the plugin, mounted at `/api/*` instead of
   forecast track + observed track for the scroll charts. Defaults to 48h
   past / 48h future. Observed stops at "now"; each model's line continues
   into the future from its latest run.
+- `GET /api/pressure?location=&pastHours=&futureHours=` — new; the barometer
+  that serves a station (its own, or the nearest selected one within 60 km),
+  its readings, each model's pressure forecast and the 3 h trend
+  (`steady`, `fall`, `fast-fall`, `very-fast-fall` and the same for `rise`,
+  or `unknown` when the barometer is quiet or has under 90 minutes of data).
 - `GET /api/models` — new; available Open-Meteo models + currently selected.
 - `GET /api/config` / `PUT /api/config` — new; read/update
   `vivaStationIds`, `models`, `fetchIntervalHours`, `retentionDays`,
@@ -163,6 +168,16 @@ standalone, `pollVivaObservations()` in `server.js` does the equivalent
 directly, feeding the same bucket/archive pipeline. Nothing to configure —
 add a station via `vivaStationIds` (or the ⚙ settings panel) and its
 observations start flowing automatically, alongside its forecasts.
+
+**Pressure comes along with the stations you select.** The same call that
+returns wind also returns `Lufttryck` at the 15 of 185 stations that have a
+barometer. Selecting one archives its pressure as ten-minute means in
+`data/pressure/`, whether or not the station also reports wind. The station
+picker marks them "tryck". A station with no barometer of its own uses the
+nearest selected one within 60 km. Måvholmsbådan (#100) covers Vinga,
+Hamneskär and Skallen, and Stenungsund (#142 or #143) covers Mitholmarna and
+Måseskär. Selecting a barometer-only station also fetches forecasts for it,
+which is how the model pressure lines are compared at the same point.
 
 For anything that *isn't* a ViVa station — boat instruments, an NMEA
 gateway, a non-ViVa buoy — there's a generic push endpoint:

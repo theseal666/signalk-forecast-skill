@@ -11,6 +11,7 @@ const {
   assessObsQuality,
   circularSpreadDeg,
   speedGainFrom,
+  buildCurves,
 } = require("../verify.js");
 
 const HOUR = 3600 * 1000;
@@ -364,4 +365,58 @@ test("a steady gap separates models, a see-saw one is too close to call", () => 
   assert.deepStrictEqual(clear.map((m) => [m.model, m.tied]), [["a", true], ["b", false]]);
   const close = week({ a: (i) => (day(i) % 2 ? 5 : 20), b: (i) => (day(i) % 2 ? 22 : 5) }, 6).verdicts.race.models;
   assert.ok(close.every((m) => m.tied));
+});
+
+const { pressureTrend } = require("../verify.js");
+const { pressureFromSamples } = require("../vivaLocations.js");
+
+// ten-minute readings for the last three hours, ending 5 minutes ago
+function pressureSeries(now, startHpa, per3h, count = 18, gapMin = 10) {
+  const pts = [];
+  for (let i = 0; i < count; i++) {
+    const t = now - 5 * 60000 - (count - 1 - i) * gapMin * 60000;
+    pts.push({ t, hpa: startHpa + (per3h * (i * gapMin)) / 180 });
+  }
+  return pts;
+}
+
+test("pressureTrend grades the three-hour tendency with the WMO limits", () => {
+  const now = 1_800_000_000_000;
+  const level = (per3h) => pressureTrend(pressureSeries(now, 1010, per3h), now).level;
+  assert.strictEqual(level(0.3), "steady");
+  assert.strictEqual(level(-2), "fall");
+  assert.strictEqual(level(-4), "fast-fall");
+  assert.strictEqual(level(-7), "very-fast-fall");
+  assert.strictEqual(level(4), "fast-rise");
+  const t = pressureTrend(pressureSeries(now, 1010, -4), now);
+  assert.ok(Math.abs(t.change3h + 4) < 0.01, "slope is reported per 3 h");
+});
+
+test("pressureTrend does not guess from thin or stale data", () => {
+  const now = 1_800_000_000_000;
+  assert.strictEqual(pressureTrend(pressureSeries(now, 1010, -8, 4), now).level, "unknown");
+  assert.strictEqual(pressureTrend(pressureSeries(now, 1010, -8, 12, 2), now).level, "unknown", "under 90 min of data");
+  assert.strictEqual(pressureTrend(pressureSeries(now - 2 * 3600000, 1010, -8), now).level, "unknown", "old readings");
+  assert.strictEqual(pressureTrend([], now).hpa, null);
+});
+
+test("pressureFromSamples reads ViVa's Lufttryck and refuses nonsense", () => {
+  const sample = (over) => [{ Name: "Lufttryck", Type: "pressure", Value: "1002", Unit: "hPa", ...over }];
+  assert.strictEqual(pressureFromSamples(sample({})).hpa, 1002);
+  assert.strictEqual(pressureFromSamples(sample({ Value: "1 007,5" })), null, "a garbled value is refused");
+  assert.strictEqual(pressureFromSamples(sample({ Value: "1007,5" })).hpa, 1007.5, "decimal comma is read");
+  assert.strictEqual(pressureFromSamples(sample({ Value: "100200", Unit: "Pa" })).hpa, 1002);
+  assert.strictEqual(pressureFromSamples(sample({ Value: "0" })), null);
+  assert.strictEqual(pressureFromSamples([{ Name: "Medelvind", Type: "wind", Value: "SV 5" }]), null);
+});
+
+test("buildCurves keeps the re-served copy that carries pressure", () => {
+  const t = Math.floor(1_800_000_000_000 / HOUR) * HOUR;
+  const hour = (p) => [{ t: t + HOUR, dir: deg(200), speed: 5, ...(p == null ? {} : { p }) }];
+  const forecasts = [
+    { model: "m", location: "x", runTime: t, hours: hour(null) },
+    { model: "m", location: "x", runTime: t + 4 * HOUR, hours: hour(1004.2) },
+  ];
+  const c = buildCurves({ forecasts, observations: [], location: "x", now: t + 5 * HOUR, pastHours: 6, futureHours: 6 });
+  assert.strictEqual(c.models.m[0].p, 1004.2);
 });

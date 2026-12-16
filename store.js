@@ -6,7 +6,7 @@ const path = require("path");
 // Records must carry a millisecond timestamp in `t` (observations) or
 // `runTime` (forecast runs).
 function createStore(baseDir, logError) {
-  const KINDS = ["forecasts", "observations"];
+  const KINDS = ["forecasts", "observations", "pressure"];
   for (const kind of KINDS) {
     fs.mkdirSync(path.join(baseDir, kind), { recursive: true });
   }

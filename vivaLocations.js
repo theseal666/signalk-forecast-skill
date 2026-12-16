@@ -62,9 +62,35 @@ function parseWindValue(sample) {
   return parseFloat(match[0]); // ViVa wind samples are already m/s
 }
 
-// Returns { speedMs, dirDeg, updated } from the station's Medelvind
-// (average wind) sample, or null if the station has no current wind sample.
-async function fetchStationWind(stationId) {
+// { speedMs, dirDeg, updated } from the Medelvind (average wind) sample, or
+// null if there is no usable wind sample.
+function windFromSamples(samples) {
+  const sample = (samples || []).find((s) => /^medelvind/i.test(s.Name));
+  if (!sample) return null;
+  const speedMs = parseWindValue(sample);
+  if (speedMs == null || typeof sample.Heading !== "number") return null;
+  return { speedMs, dirDeg: sample.Heading, updated: sample.Updated };
+}
+
+// { hpa, updated } from the Lufttryck sample, or null. Only 17 of 185
+// stations have a barometer. The range check drops a sensor that reports
+// nonsense rather than letting it set off a pressure-drop alert.
+function pressureFromSamples(samples) {
+  const sample = (samples || []).find((s) => s.Type === "pressure" || /^lufttryck/i.test(s.Name));
+  if (!sample) return null;
+  const m = String(sample.Value).replace(",", ".").match(/-?\d+(\.\d+)?/);
+  if (!m) return null;
+  let hpa = parseFloat(m[0]);
+  const unit = String(sample.Unit || "hPa").trim().toLowerCase();
+  if (unit === "pa") hpa /= 100;
+  else if (unit === "kpa") hpa *= 10;
+  if (!(hpa > 850 && hpa < 1090)) return null;
+  return { hpa, updated: sample.Updated };
+}
+
+// One call per station gives everything it reports: { wind, pressure }, each
+// null when the station has no such sensor.
+async function fetchStationSamples(stationId) {
   const res = await fetch(`${STATION_LIST_URL}${stationId}`, {
     signal: AbortSignal.timeout(15000),
   });
@@ -72,11 +98,17 @@ async function fetchStationWind(stationId) {
   const json = await res.json();
   const result = json.GetSingleStationResult;
   if (!result) throw new Error(`no data for ViVa station ${stationId}`);
-  const sample = (result.Samples || []).find((s) => /^medelvind/i.test(s.Name));
-  if (!sample) return null;
-  const speedMs = parseWindValue(sample);
-  if (speedMs == null || typeof sample.Heading !== "number") return null;
-  return { speedMs, dirDeg: sample.Heading, updated: sample.Updated };
+  return { wind: windFromSamples(result.Samples), pressure: pressureFromSamples(result.Samples) };
 }
 
-module.exports = { slugify, fetchStationIndex, fetchStationWind };
+async function fetchStationWind(stationId) {
+  return (await fetchStationSamples(stationId)).wind;
+}
+
+module.exports = {
+  slugify,
+  fetchStationIndex,
+  fetchStationWind,
+  fetchStationSamples,
+  pressureFromSamples,
+};

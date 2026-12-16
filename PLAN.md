@@ -250,7 +250,7 @@ Version-stamped assets (`?v=0.4.0`) — bump on every public/ change.
 - 🔲 **M10 — Murphy-aligned quality depth**: distributions-oriented additions
   from the Murphy (1993) alignment review. See design note below and
   `docs/murphy-1993-alignment.md`.
-- 🔲 **M11 — air pressure ingestion + trend alert**: ingest ViVa's `Lufttryck`
+- 🟡 **M11 — air pressure ingestion + trend alert** (ingestion, trend, alert and chart done 2026-12-16; scoring the models on pressure timing is not): ingest ViVa's `Lufttryck`
   (air pressure) sample alongside wind, track the rate of change, and surface
   a fast-drop warning in the webapp — a dropping barometer is one of the most
   reliable tells that a front or a blow is inbound, ahead of the wind itself

@@ -21,7 +21,7 @@ async function fetchRun(model, position) {
   const url = new URL("https://api.open-meteo.com/v1/forecast");
   url.searchParams.set("latitude", position.latitude);
   url.searchParams.set("longitude", position.longitude);
-  url.searchParams.set("hourly", "wind_speed_10m,wind_direction_10m");
+  url.searchParams.set("hourly", "wind_speed_10m,wind_direction_10m,pressure_msl");
   url.searchParams.set("wind_speed_unit", "ms");
   url.searchParams.set("timeformat", "unixtime"); // UTC epoch, no timezone games
   // 8 days out so the 5d and 7d lead-time buckets can be verified
@@ -41,6 +41,9 @@ async function fetchRun(model, position) {
       t: h.time[i] * 1000,
       dir: (h.wind_direction_10m[i] * Math.PI) / 180,
       speed: h.wind_speed_10m[i],
+      // Mean sea level pressure, so the pressure chart can show what each model
+      // expects next to what the barometer reads.
+      p: typeof h.pressure_msl?.[i] === "number" ? h.pressure_msl[i] : null,
     });
   }
 

@@ -10,8 +10,8 @@ const path = require("path");
 const { loadConfig, saveConfig } = require("./config.js");
 const createStore = require("./store.js");
 const openMeteo = require("./providers/openMeteo.js");
-const { circularMeanFromSums, computeScoreboard, buildCurves } = require("./verify.js");
-const { fetchStationIndex, fetchStationWind } = require("./vivaLocations.js");
+const { circularMeanFromSums, computeScoreboard, buildCurves, pressureTrend } = require("./verify.js");
+const { fetchStationIndex, fetchStationSamples } = require("./vivaLocations.js");
 const { retryDelayMs, describeHealth } = require("./health.js");
 
 const PROVIDERS = [openMeteo];
@@ -35,6 +35,7 @@ let counters = {
   forecastRuns: 0,
   fetchErrors: 0,
   obsRecords: 0,
+  pressureRecords: 0,
   lastFetchAt: null,
   lastError: null,
 };
@@ -63,6 +64,8 @@ function removeLocation(label) {
   knownSlugs.delete(label);
   locationSource.delete(label);
   buckets.delete(label);
+  pressureBuckets.delete(label);
+  pressureLabels.delete(label);
   console.log(`[locations] removed '${label}' — no longer in vivaStationIds`);
 }
 
@@ -79,6 +82,42 @@ function flushBucket(label, force) {
   });
   counters.obsRecords++;
   buckets.delete(label);
+}
+
+// Barometer readings, bucketed the same way as wind: ten-minute means.
+// Pressure follows the station selection. Any selected ViVa station that has
+// a Lufttryck sample is archived, whether or not it also reports wind.
+const pressureBuckets = new Map(); // label -> { start, sum, n }
+const pressureLabels = new Set();  // locations whose station has reported pressure
+const pressureCapable = new Map(); // ViVa station id -> bool, from the daily probe
+let lastPressureProbeAt = 0;
+
+function flushPressure(label, force) {
+  const b = pressureBuckets.get(label);
+  if (!b || b.n === 0) return;
+  if (!force && Date.now() - b.start < OBS_BUCKET_MS) return;
+  store.append("pressure", {
+    t: b.start + Math.round(OBS_BUCKET_MS / 2),
+    location: label,
+    hpa: b.sum / b.n,
+    n: b.n,
+  });
+  counters.pressureRecords++;
+  pressureBuckets.delete(label);
+}
+
+function addPressure(label, hpa) {
+  let b = pressureBuckets.get(label);
+  if (b && Date.now() - b.start >= OBS_BUCKET_MS) {
+    flushPressure(label, true);
+    b = null;
+  }
+  if (!b) {
+    b = { start: Date.now(), sum: 0, n: 0 };
+    pressureBuckets.set(label, b);
+  }
+  b.sum += hpa;
+  b.n++;
 }
 
 // value: radians. Mirrors index.js's bucketing so store.js/verify.js need no changes.
@@ -196,14 +235,68 @@ async function pollVivaObservations() {
   const vivaLocations = [...locationSource].filter(([, src]) => src.type === "viva");
   for (const [label, src] of vivaLocations) {
     try {
-      const wind = await fetchStationWind(src.stationId);
-      if (!wind) continue;
-      addObservation(label, "dir", (wind.dirDeg * Math.PI) / 180);
-      addObservation(label, "speed", wind.speedMs);
+      const { wind, pressure } = await fetchStationSamples(src.stationId);
+      if (wind) {
+        addObservation(label, "dir", (wind.dirDeg * Math.PI) / 180);
+        addObservation(label, "speed", wind.speedMs);
+      }
+      if (pressure) {
+        pressureLabels.add(label);
+        addPressure(label, pressure.hpa);
+      }
     } catch (e) {
-      console.error(`[viva] wind poll failed for '${label}' (#${src.stationId}):`, e.message);
+      console.error(`[viva] poll failed for '${label}' (#${src.stationId}):`, e.message);
     }
   }
+}
+
+// Which of the 185 stations have a barometer, so the settings panel can say so
+// before you pick one. One call per station, a few at a time, once a day.
+async function probePressureStations() {
+  if (!stationIndex || Date.now() - lastPressureProbeAt < 20 * 3600 * 1000) return;
+  lastPressureProbeAt = Date.now();
+  const ids = [...stationIndex.byId.keys()];
+  let next = 0;
+  async function worker() {
+    while (next < ids.length) {
+      const id = ids[next++];
+      try {
+        pressureCapable.set(id, (await fetchStationSamples(id)).pressure != null);
+      } catch (e) {
+        // leave unknown; tried again tomorrow
+      }
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  const n = [...pressureCapable.values()].filter(Boolean).length;
+  console.log(`[viva] barometer probe done: ${n} of ${pressureCapable.size} stations report pressure`);
+}
+
+const KM_PER_RAD = 6371;
+function distanceKm(a, b) {
+  const t = (x) => (x * Math.PI) / 180;
+  const h =
+    Math.sin(t(b.latitude - a.latitude) / 2) ** 2 +
+    Math.cos(t(a.latitude)) * Math.cos(t(b.latitude)) * Math.sin(t(b.longitude - a.longitude) / 2) ** 2;
+  return 2 * KM_PER_RAD * Math.asin(Math.sqrt(h));
+}
+
+// A barometer 30 km away reads the same weather system. Past 60 km it stops
+// being the same weather, so no reading is better than a borrowed one.
+const PRESSURE_MAX_KM = 60;
+
+function barometerFor(label) {
+  const loc = locationByLabel(label);
+  if (!loc) return null;
+  if (pressureLabels.has(label)) return { label, distKm: 0 };
+  let best = null;
+  for (const other of pressureLabels) {
+    const o = locationByLabel(other);
+    if (!o) continue;
+    const d = distanceKm(loc, o);
+    if (d <= PRESSURE_MAX_KM && (!best || d < best.distKm)) best = { label: other, distKm: d };
+  }
+  return best;
 }
 
 let fetchInProgress = false;
@@ -400,7 +493,14 @@ const server = http.createServer(async (req, res) => {
       if (!stationIndex) return json(res, 503, { error: "station index not yet loaded" });
       const list = [];
       for (const [slug, st] of stationIndex.bySlug) {
-        list.push({ id: st.id, slug, name: st.name || slug, latitude: st.latitude, longitude: st.longitude });
+        list.push({
+          id: st.id,
+          slug,
+          name: st.name || slug,
+          latitude: st.latitude,
+          longitude: st.longitude,
+          hasPressure: pressureCapable.has(st.id) ? pressureCapable.get(st.id) : null,
+        });
       }
       list.sort((a, b) => a.name.localeCompare(b.name));
       return json(res, 200, list);
@@ -424,6 +524,42 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, buildCurves({ forecasts, observations, location, now, pastHours, futureHours }));
     }
 
+    if (pathname === "/api/pressure" && req.method === "GET") {
+      const location = searchParams.get("location");
+      if (!location) return json(res, 400, { error: "location query param required" });
+      const src = barometerFor(location);
+      if (!src) return json(res, 200, { available: false, location, maxKm: PRESSURE_MAX_KM });
+      const pastHours = Math.max(1, Number(searchParams.get("pastHours")) || 48);
+      const futureHours = Math.max(1, Number(searchParams.get("futureHours")) || 48);
+      const now = Date.now();
+      const windowStart = now - pastHours * 3600000;
+      const forecasts = store.readSince("forecasts", windowStart - 8 * 86400000);
+      const curves = buildCurves({ forecasts, observations: [], location: src.label, now, pastHours, futureHours });
+      const observed = store
+        .readSince("pressure", windowStart)
+        .filter((r) => r.location === src.label)
+        .map((r) => ({ t: r.t, p: r.hpa }))
+        .sort((a, b) => a.t - b.t);
+      const models = {};
+      for (const [m, pts] of Object.entries(curves.models)) {
+        const withP = pts.filter((p) => p.p != null).map((p) => ({ t: p.t, p: p.p }));
+        if (withP.length) models[m] = withP;
+      }
+      const srcSource = locationSource.get(src.label);
+      const st = srcSource && stationIndex ? stationIndex.byId.get(srcSource.stationId) : null;
+      return json(res, 200, {
+        available: true,
+        location,
+        source: { label: src.label, name: st ? st.name : src.label, distKm: src.distKm },
+        generatedAt: now,
+        windowStart: curves.windowStart,
+        windowEnd: curves.windowEnd,
+        observed,
+        models,
+        trend: pressureTrend(observed.map((o) => ({ t: o.t, hpa: o.p })), now),
+      });
+    }
+
     if (pathname === "/api/fetch-now" && req.method === "POST") {
       if (fetchInProgress) {
         return json(res, 409, { error: "a fetch cycle is already running" });
@@ -431,6 +567,7 @@ const server = http.createServer(async (req, res) => {
       await refreshStationIndex();
       await Promise.all([fetchAll(), pollVivaObservations()]);
       for (const label of [...buckets.keys()]) flushBucket(label, true);
+      for (const label of [...pressureBuckets.keys()]) flushPressure(label, true);
       scoreboardCache = null; // force the next /api/scoreboard to recompute
       return json(res, 200, { ok: true, counters, locations: cfg.locations.map((l) => l.label) });
     }
@@ -513,6 +650,7 @@ let flushTimer = null;
 let pruneTimer = null;
 let fetchTimer = null;
 let vivaPollTimer = null;
+let probeTimer = null;
 
 // Re-armed whenever fetchIntervalHours changes via PUT /api/config.
 function rescheduleFetchTimer() {
@@ -530,6 +668,7 @@ function start() {
 
   flushTimer = setInterval(() => {
     for (const label of [...buckets.keys()]) flushBucket(label, false);
+    for (const label of [...pressureBuckets.keys()]) flushPressure(label, false);
   }, 60 * 1000);
   pruneTimer = setInterval(() => store.prune(cfg.retentionDays), 24 * 3600 * 1000);
 
@@ -538,6 +677,10 @@ function start() {
 
   // Give station discovery a head start so the first poll has something to poll.
   setTimeout(pollVivaObservations, 15 * 1000);
+  // Self-guarded to once a day, but checked often so a failed index load at
+  // boot does not postpone the probe a whole day.
+  setTimeout(probePressureStations, 120 * 1000);
+  probeTimer = setInterval(probePressureStations, 15 * 60 * 1000);
   vivaPollTimer = setInterval(pollVivaObservations, VIVA_POLL_INTERVAL_MS);
 
   server.listen(cfg.port, () => {
@@ -551,10 +694,11 @@ function shutdown() {
     clearTimeout(stationRetryTimer);
     stationRetryTimer = null;
   }
-  for (const t of [stationTimer, flushTimer, pruneTimer, fetchTimer, vivaPollTimer]) {
+  for (const t of [stationTimer, flushTimer, pruneTimer, fetchTimer, vivaPollTimer, probeTimer]) {
     if (t) clearInterval(t);
   }
   for (const label of [...buckets.keys()]) flushBucket(label, true);
+  for (const label of [...pressureBuckets.keys()]) flushPressure(label, true);
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
 }

@@ -736,6 +736,65 @@ function renderTracks() {
   });
 }
 
+// ---------- pressure ----------
+let pressureRequestId = 0;
+
+const PRESSURE_TEXT = {
+  "very-fast-fall": ["strong", "falling very fast", "A fall this fast normally means a front or a blow within hours."],
+  "fast-fall": ["strong", "falling fast", "A fall this fast usually comes with a front or a blow, often before the wind has moved."],
+  fall: ["warn", "falling", "Worth watching, not yet fast."],
+  steady: ["calm", "steady", ""],
+  rise: ["warn", "rising", "Usually the front has passed. Expect the wind to veer and gust."],
+  "fast-rise": ["warn", "rising fast", "Usually the front has passed. Expect the wind to veer and gust."],
+  "very-fast-rise": ["warn", "rising very fast", "Expect a sharp veer and gusty wind behind the front."],
+};
+
+function renderPressureAlert(data) {
+  const el = document.getElementById("pressure-alert");
+  el.innerHTML = "";
+  if (!data || !data.available || !data.trend) return;
+  const info = PRESSURE_TEXT[data.trend.level];
+  if (!info || info[0] === "calm") return; // steady needs no banner
+  const change = data.trend.change3h;
+  const where = data.source.distKm < 1 ? data.source.name : `${data.source.name}, ${Math.round(data.source.distKm)} km away`;
+  const div = document.createElement("div");
+  div.className = "pressure-alert " + (info[0] === "strong" ? "strong" : "");
+  div.innerHTML = `<strong>Pressure ${info[1]} at ${where}</strong>: ${change > 0 ? "+" : ""}${change.toFixed(1)} hPa in 3 h, now ${data.trend.hpa.toFixed(0)} hPa. ${info[2]}`;
+  el.appendChild(div);
+}
+
+function renderPressure() {
+  if (!currentLocation) return;
+  const myRequest = ++pressureRequestId;
+  fetch(`/api/pressure?location=${encodeURIComponent(currentLocation)}&pastHours=${TRACK_PAST_HOURS}&futureHours=${TRACK_FUTURE_HOURS}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)
+    .then((data) => {
+      if (myRequest !== pressureRequestId) return;
+      const block = document.getElementById("pressure-block");
+      const note = document.getElementById("pressure-note");
+      renderPressureAlert(data);
+      if (!data || !data.available) {
+        block.style.display = "none";
+        note.textContent = data
+          ? `No barometer within ${data.maxKm} km of this station. Add a station marked "tryck" in the settings (⚙) and pressure appears here.`
+          : "";
+        return;
+      }
+      block.style.display = "";
+      const t = data.trend;
+      const trendText = t && t.change3h != null ? `, ${t.change3h > 0 ? "+" : ""}${t.change3h.toFixed(1)} hPa over the last 3 h` : "";
+      const where = data.source.distKm < 1 ? data.source.name : `${data.source.name}, ${Math.round(data.source.distKm)} km from this station`;
+      document.getElementById("track-title-pressure").textContent = `Pressure (hPa) · ${where}${trendText}`;
+      note.textContent = "Model lines are mean sea level pressure. Read the shape and the timing of a fall, not the exact level.";
+      renderTrackChart("track-svg-pressure", "track-scroll-pressure", data, (p) => p.p, {
+        isAngle: false,
+        formatY: (v) => v.toFixed(0),
+        formatTooltip: (v) => v.toFixed(1) + " hPa",
+      });
+    });
+}
+
 function render() {
   const loc = locationEntry();
   if (!scoreboard || !loc) return;
@@ -745,6 +804,7 @@ function render() {
   renderHorizon(loc);
   renderDetail();
   renderTracks();
+  renderPressure();
 }
 
 function populateLocations() {
@@ -840,6 +900,13 @@ function renderStationChecklist(filterText) {
     idSpan.textContent = "#" + s.id;
     label.appendChild(cb);
     label.appendChild(name);
+    if (s.hasPressure) {
+      const baro = document.createElement("span");
+      baro.className = "station-baro";
+      baro.textContent = "tryck";
+      baro.title = "This station has a barometer";
+      label.appendChild(baro);
+    }
     label.appendChild(idSpan);
     el.appendChild(label);
   });

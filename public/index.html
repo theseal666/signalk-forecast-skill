@@ -4,13 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Forecast Skill</title>
-    <link rel="stylesheet" href="style.css?v=0.9.0">
+    <link rel="stylesheet" href="style.css?v=0.10.0">
 </head>
 <body>
     <div id="dashboard">
         <header>
             <div class="brand">
-                <img src="icon.png?v=0.9.0" alt="Forecast Skill">
+                <img src="icon.png?v=0.10.0" alt="Forecast Skill">
                 <span>FORECAST&nbsp;SKILL</span>
             </div>
             <div class="control">
@@ -31,6 +31,7 @@
         </header>
         <main>
             <!-- Q2: what should I choose -->
+            <div id="pressure-alert"></div>
             <section id="reco"></section>
 
             <!-- Q1: what has been the best match here -->
@@ -60,6 +61,11 @@
                     <div class="track-scroll" id="track-scroll-dir"><svg id="track-svg-dir"></svg></div>
                     <div class="track-chart-title">Speed (m/s)</div>
                     <div class="track-scroll" id="track-scroll-speed"><svg id="track-svg-speed"></svg></div>
+                    <div id="pressure-block">
+                        <div class="track-chart-title" id="track-title-pressure">Pressure (hPa)</div>
+                        <div class="track-scroll" id="track-scroll-pressure"><svg id="track-svg-pressure"></svg></div>
+                    </div>
+                    <p id="pressure-note" class="section-note"></p>
                 </div>
             </details>
 
@@ -103,6 +109,7 @@
                     <input type="search" id="cfg-station-search" placeholder="filter by name…">
                 </div>
                 <div id="cfg-stations" class="checklist scroll"></div>
+                <p class="section-note">Stations marked <span class="station-baro">tryck</span> have a barometer. Pick one and pressure charts and fall alerts follow automatically.</p>
                 <p id="cfg-unresolved" class="settings-warning"></p>
             </div>
 
@@ -130,6 +137,6 @@
         </form>
     </dialog>
 
-    <script src="app.js?v=0.9.0"></script>
+    <script src="app.js?v=0.10.0"></script>
 </body>
 </html>

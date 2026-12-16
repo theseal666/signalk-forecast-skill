@@ -766,11 +766,14 @@ function buildCurves({ forecasts, observations, location, now, pastHours, future
     for (const h of run.hours) {
       if (h.t < windowStart || h.t > windowEnd) continue;
       const existing = m.get(h.t);
-      if (!existing || runTime > existing.runTime) {
+      // On a tie (the same run re-served), keep the copy that has pressure.
+      const upgrade = existing && runTime === existing.runTime && existing.p == null && typeof h.p === "number";
+      if (!existing || runTime > existing.runTime || upgrade) {
         m.set(h.t, {
           t: h.t,
           dir: h.dir,
           speed: typeof h.speed === "number" ? h.speed : null,
+          p: typeof h.p === "number" ? h.p : null,
           runTime,
         });
       }
@@ -781,7 +784,7 @@ function buildCurves({ forecasts, observations, location, now, pastHours, future
   for (const [model, m] of series) {
     models[model] = [...m.values()]
       .sort((a, b) => a.t - b.t)
-      .map((p) => ({ t: p.t, dir: p.dir, speed: p.speed }));
+      .map((p) => ({ t: p.t, dir: p.dir, speed: p.speed, p: p.p }));
   }
 
   const observed = observations
@@ -792,7 +795,57 @@ function buildCurves({ forecasts, observations, location, now, pastHours, future
   return { location, generatedAt: now, windowStart, windowEnd, observed, models };
 }
 
+// ---------- pressure trend ----------
+// The three-hour tendency is the number every barometer reading comes down to.
+// Thresholds follow the WMO wording for a 3 h change: 1.6 hPa is "falling",
+// 3.6 is "falling quickly", 6.0 is "falling very rapidly". A fast fall is the
+// early tell of a front or a blow, often before the wind has moved at all.
+const PRESSURE_WINDOW_MS = 3 * 3600 * 1000;
+const PRESSURE_MIN_POINTS = 6;          // of up to 18 ten-minute means
+const PRESSURE_MIN_SPAN_MS = 90 * 60 * 1000;
+const PRESSURE_MAX_AGE_MS = 45 * 60 * 1000;
+
+// pts: [{t, hpa}]. Least-squares slope over the last three hours, expressed as
+// hPa per 3 h. A straight fit rather than last minus first, so one noisy
+// reading at either end cannot set off or hide an alert. `unknown` when the
+// barometer has gone quiet, rather than reporting an old trend as current.
+function pressureTrend(pts, now) {
+  const w = pts
+    .filter((p) => typeof p.hpa === "number" && p.t > now - PRESSURE_WINDOW_MS && p.t <= now)
+    .sort((a, b) => a.t - b.t);
+  const latest = w[w.length - 1] || null;
+  const unknown = {
+    level: "unknown",
+    hpa: latest ? latest.hpa : null,
+    change3h: null,
+    nPoints: w.length,
+  };
+  if (w.length < PRESSURE_MIN_POINTS) return unknown;
+  if (latest.t - w[0].t < PRESSURE_MIN_SPAN_MS) return unknown;
+  if (now - latest.t > PRESSURE_MAX_AGE_MS) return unknown;
+
+  const hours = w.map((p) => (p.t - w[0].t) / 3600000);
+  const meanX = hours.reduce((a, b) => a + b, 0) / w.length;
+  const meanY = w.reduce((a, p) => a + p.hpa, 0) / w.length;
+  let sxy = 0;
+  let sxx = 0;
+  w.forEach((p, i) => {
+    sxy += (hours[i] - meanX) * (p.hpa - meanY);
+    sxx += (hours[i] - meanX) ** 2;
+  });
+  const change3h = (sxy / sxx) * 3;
+
+  const a = Math.abs(change3h);
+  const dir = change3h < 0 ? "fall" : "rise";
+  let level = "steady";
+  if (a >= 6) level = `very-fast-${dir}`;
+  else if (a >= 3.6) level = `fast-${dir}`;
+  else if (a >= 1.6) level = dir;
+  return { level, hpa: latest.hpa, change3h, nPoints: w.length };
+}
+
 module.exports = {
+  pressureTrend,
   normalize,
   normalize2pi,
   circularMeanFromSums,
