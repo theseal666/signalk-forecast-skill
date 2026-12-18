@@ -71,16 +71,39 @@
     render();
   }
 
+  // Fit everything in view. Done again whenever the page changes size until
+  // the user pans or zooms for themselves: a phone settles its layout (address
+  // bar, rotation) after the first draw, and a fit made before that is wrong.
   let fitted = false;
-  function fitOnce() {
-    if (fitted || !data.stations.length) return;
-    fitted = true;
+  let userMoved = false;
+  function fitAll() {
+    if (!data || !data.stations.length) return;
     map.invalidateSize();
     const pts = [...data.stations, ...data.barometers].map((s) => [s.lat, s.lon]);
     // labels hang to the right of and below each marker, so leave room there
     const k = mapScale();
-    map.fitBounds(pts, { paddingTopLeft: [60 * k, 60 * k], paddingBottomRight: [(window.innerWidth < 760 ? 175 : 150) * k, 140 * k], maxZoom: 12 });
+    map.fitBounds(pts, { paddingTopLeft: [60 * k, 60 * k], paddingBottomRight: [(window.innerWidth < 760 ? 175 : 150) * k, 140 * k], maxZoom: 12, animate: false });
   }
+
+  function fitOnce() {
+    if (fitted) return;
+    fitted = true;
+    fitAll();
+    const box = el("map");
+    const stop = () => (userMoved = true);
+    box.addEventListener("pointerdown", stop);
+    box.addEventListener("wheel", stop, { passive: true });
+    if (window.ResizeObserver) {
+      new ResizeObserver(() => {
+        if (!userMoved && !el("map-view").hidden) fitAll();
+      }).observe(box);
+    }
+  }
+
+  el("map-fit").addEventListener("click", () => {
+    userMoved = false;
+    fitAll();
+  });
 
   // ---------- controls ----------
   function hourAligned(t) {
