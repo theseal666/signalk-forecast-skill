@@ -139,6 +139,9 @@ Same shapes as the plugin, mounted at `/api/*` instead of
   forecast track + observed track for the scroll charts. Defaults to 48h
   past / 48h future. Observed stops at "now"; each model's line continues
   into the future from its latest run.
+- `GET /api/map?pastHours=&futureHours=` — new; every station with wind
+  data in one payload for the map tab: observed series, each model's series
+  (`[t, directionDegrees, speedMs]`), and the barometer serving the station.
 - `GET /api/pressure?location=&pastHours=&futureHours=` — new; the barometer
   that serves a station (its own, or the nearest selected one within 60 km),
   its readings, each model's pressure forecast and the 3 h trend

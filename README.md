@@ -91,6 +91,14 @@ is now") — the honest baseline that separates real forecasting from noise.
      Checked on four months at Vinga: when all four put a fall at the same
      time a day ahead it happened in 14 of 15 cases, timing right to about an
      hour.
+   - **Map** — a tab with a chart of your stations. Each station shows a
+     white arrow for the measured wind (up to now) and a coloured arrow per
+     model for what it believed, at any hour from two days back to two days
+     ahead (slider, or play). Arrows point downwind and grow with speed. A
+     table under the map gives direction and speed error per station and
+     model, coloured by how far off the direction is. Uses OpenStreetMap and
+     OpenSeaMap tiles, so the tiles need internet; the arrows and the table do
+     not. Text and arrows scale up on large screens, and the page fits a phone.
    - **Reason to switch mid-race?** — best model by horizon (now / morning /
      day-before); if it flips, that's your signal.
    - **Advanced** (collapsible) — the full per lead-time metric chart.

@@ -470,3 +470,33 @@ test("pressureOutlook groups models by time and grades agreement", () => {
   assert.strictEqual(pressureOutlook({ a: far }, now, 48).length, 0, "a fall beyond the horizon is not announced");
   assert.strictEqual(pressureOutlook({}, now, 48).length, 0);
 });
+
+const { buildMapStations } = require("../mapdata.js");
+
+test("buildMapStations packs series compactly and drops stations with no observed wind", () => {
+  const t0 = Math.floor(1_800_000_000_000 / HOUR) * HOUR;
+  const now = t0 + 3 * HOUR;
+  const run = (location) => ({
+    model: "m",
+    location,
+    runTime: t0,
+    hours: [t0, t0 + HOUR, t0 + 2 * HOUR, t0 + 5 * HOUR].map((t) => ({ t, dir: deg(270), speed: 7.26, p: 1010 })),
+  });
+  const forecasts = [run("a"), run("b")];
+  const observations = [{ t: t0 + 2 * HOUR, location: "a", dir: deg(250), speed: 6.04 }];
+  const out = buildMapStations({
+    locations: [
+      { label: "a", name: "Alpha", latitude: 57.5, longitude: 11.5 },
+      { label: "b", latitude: 57.6, longitude: 11.6 },
+    ],
+    forecasts,
+    observations,
+    now,
+    pastHours: 6,
+    futureHours: 6,
+  });
+  assert.strictEqual(out.length, 1, "b has no observed wind, so it is left out");
+  assert.strictEqual(out[0].name, "Alpha");
+  assert.deepStrictEqual(out[0].observed, [[t0 + 2 * HOUR, 250, 6]]);
+  assert.deepStrictEqual(out[0].models.m[3], [t0 + 5 * HOUR, 270, 7.3]);
+});

@@ -13,6 +13,7 @@ const openMeteo = require("./providers/openMeteo.js");
 const { circularMeanFromSums, computeScoreboard, buildCurves, pressureTrend, pressureOutlook } = require("./verify.js");
 const { fetchStationIndex, fetchStationSamples } = require("./vivaLocations.js");
 const { retryDelayMs, describeHealth } = require("./health.js");
+const { buildMapStations } = require("./mapdata.js");
 
 const PROVIDERS = [openMeteo];
 const OBS_BUCKET_MS = 10 * 60 * 1000;
@@ -558,6 +559,46 @@ const server = http.createServer(async (req, res) => {
         models,
         trend: pressureTrend(observed.map((o) => ({ t: o.t, hpa: o.p })), now),
         outlook: pressureOutlook(models, now, futureHours),
+      });
+    }
+
+    if (pathname === "/api/map" && req.method === "GET") {
+      const pastHours = Math.max(1, Number(searchParams.get("pastHours")) || 48);
+      const futureHours = Math.max(1, Number(searchParams.get("futureHours")) || 48);
+      const now = Date.now();
+      const windowStart = now - pastHours * 3600000;
+      const forecasts = store.readSince("forecasts", windowStart - 8 * 86400000);
+      const observations = store.readSince("observations", windowStart);
+      const named = cfg.locations.map((l) => {
+        const src = locationSource.get(l.label);
+        const st = src && src.stationId != null && stationIndex ? stationIndex.byId.get(src.stationId) : null;
+        return { ...l, name: st ? st.name : l.label };
+      });
+      const stations = buildMapStations({ locations: named, forecasts, observations, now, pastHours, futureHours });
+
+      // Latest reading and 3 h tendency for every barometer in use.
+      const recent = store.readSince("pressure", now - 4 * 3600000);
+      const baro = new Map();
+      for (const label of pressureLabels) {
+        const pts = recent.filter((r) => r.location === label).map((r) => ({ t: r.t, hpa: r.hpa }));
+        const tr = pressureTrend(pts, now);
+        const loc = named.find((l) => l.label === label);
+        if (loc) baro.set(label, { label, name: loc.name, lat: loc.latitude, lon: loc.longitude, hpa: tr.hpa, change3h: tr.change3h, level: tr.level });
+      }
+      for (const s of stations) {
+        const src = barometerFor(s.label);
+        const b = src && baro.get(src.label);
+        s.pressure = b ? { name: b.name, distKm: src.distKm, hpa: b.hpa, change3h: b.change3h, level: b.level } : null;
+      }
+      const shown = new Set(stations.filter((s) => baro.has(s.label)).map((s) => s.label));
+      const barometers = [...baro.values()].filter((b) => !shown.has(b.label));
+      return json(res, 200, {
+        generatedAt: now,
+        windowStart,
+        windowEnd: now + futureHours * 3600000,
+        modelLabels: openMeteo.modelLabels,
+        stations,
+        barometers,
       });
     }
 

@@ -9,6 +9,7 @@ body {
     display: flex;
     flex-direction: column;
     height: 100vh;
+    height: 100dvh;
 }
 
 header {
@@ -776,3 +777,155 @@ main {
 .outlook-row .when { font-weight: bold; font-variant-numeric: tabular-nums; }
 .outlook-row .conf { color: #999; font-size: 0.8rem; }
 .outlook-hint { color: #8fa59d; font-size: 0.8rem; margin: -2px 0 10px 4px; }
+
+/* ---------- tabs and map ---------- */
+.tabs { display: flex; gap: 4px; }
+.tabs button {
+    background: transparent;
+    border: 1px solid #333;
+    color: #999;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+.tabs button:hover { color: #ddd; }
+.tabs button.active { background: #1f5d4c; border-color: #2f6b57; color: #eafaf5; }
+
+#dashboard.on-map #station-control,
+#dashboard.on-map #window-info { display: none; }
+
+#map-view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#map-view[hidden] { display: none; }
+.map-controls {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    padding: 10px 24px;
+    background: #181818;
+    border-bottom: 1px solid #262626;
+    font-size: 0.85rem;
+    color: #bbb;
+}
+.map-controls label { display: flex; gap: 8px; align-items: center; }
+.map-controls input[type="range"] { flex: 1; min-width: 120px; accent-color: #2fd1b0; }
+.map-controls button {
+    background: #222;
+    color: #ddd;
+    border: 1px solid #3a3a3a;
+    border-radius: 6px;
+    padding: 5px 12px;
+    cursor: pointer;
+}
+#map-time-label { min-width: 150px; text-align: right; font-variant-numeric: tabular-nums; color: #eee; }
+.map-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding: 8px 24px;
+    font-size: 0.75rem;
+    color: #999;
+    background: #151515;
+}
+.map-legend .swatch { display: inline-block; width: 18px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 6px; }
+#map { flex: 1; min-height: 420px; background: #202020; }
+
+.map-station { background: none; border: none; }
+.map-station svg { position: absolute; left: 0; top: 0; overflow: visible; }
+.map-card {
+    position: absolute;
+    left: calc(70px * var(--ms, 1));
+    top: calc(44px * var(--ms, 1));
+    width: max-content;
+    background: rgba(18, 18, 18, 0.86);
+    border: 1px solid #3a3a3a;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: calc(12px * var(--ms, 1));
+    line-height: 1.45;
+    color: #ddd;
+    pointer-events: none;
+}
+.map-card .nm { font-weight: bold; color: #fff; }
+.map-card .obs { color: #fff; }
+.map-card .none { color: #777; }
+.map-card .row { display: flex; gap: 5px; align-items: baseline; white-space: nowrap; }
+.map-card .dot { display: inline-block; width: 8px; height: 3px; flex: none; }
+.map-card .good { color: #6fd08c; }
+.map-card .ok { color: #e0c060; }
+.map-card .bad { color: #e0645f; }
+.map-card .press { color: #8fa59d; }
+.map-card .press.fast { color: #e0645f; font-weight: bold; }
+.map-baro .map-card { left: 8px; top: 0; width: auto; }
+
+#map { flex: 1 1 56%; min-height: 360px; }
+.map-table {
+    flex: 0 1 auto;
+    max-height: 34vh;
+    overflow: auto;
+    background: #161616;
+    border-top: 1px solid #262626;
+    padding: 8px 24px 10px;
+}
+.map-table table { border-collapse: collapse; width: 100%; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.map-table th { text-align: left; font-weight: normal; color: #888; font-size: 0.72rem; text-transform: uppercase; padding: 4px 10px 4px 0; }
+.map-table td { padding: 4px 10px 4px 0; border-top: 1px solid #222; color: #ddd; white-space: nowrap; }
+.map-table td.st { color: #fff; font-weight: bold; }
+.map-table td.obs { color: #fff; }
+.map-table td.none { color: #555; }
+.map-table tr[data-label] { cursor: pointer; }
+.map-table tr[data-label]:hover td { background: #1d1d1d; }
+.map-table .dot { display: inline-block; width: 8px; height: 3px; margin-right: 6px; vertical-align: middle; }
+.map-table .good { color: #6fd08c; }
+.map-table .ok { color: #e0c060; }
+.map-table .bad { color: #e0645f; }
+.map-table .press { color: #8fa59d; font-weight: normal; font-size: 0.75rem; }
+.map-table .press.fast { color: #e0645f; font-weight: bold; }
+.map-table tr.sum td { border-top: 1px solid #333; font-weight: bold; }
+.map-note { color: #777; font-size: 0.72rem; margin-top: 6px; }
+@media (max-width: 760px) {
+    .map-controls { flex-wrap: wrap; padding: 8px 12px; }
+    #map-time-label { min-width: 0; text-align: left; }
+    .map-table { padding: 8px 10px; }
+}
+
+/* ---------- big screens: scale the text, not just the layout ---------- */
+@media (min-width: 1800px) { html { font-size: 112.5%; } }
+@media (min-width: 2400px) { html { font-size: 125%; } }
+.map-table table { font-size: 0.95rem; }
+.map-table th { font-size: 0.78rem; }
+.map-note { font-size: 0.8rem; }
+.map-legend { font-size: 0.85rem; }
+.map-controls { font-size: 0.95rem; }
+
+/* ---------- phones ---------- */
+@media (max-width: 760px) {
+    header { flex-wrap: wrap; gap: 8px 10px; padding: 10px 12px; }
+    .brand { margin-right: 0; }
+    .brand span { display: none; }
+    .tabs button { padding: 9px 14px; }
+    .control.legend { display: none; }
+    #force-update-btn { margin-left: auto; }
+    .icon-btn { width: 40px; height: 40px; }
+    #station-control { order: 9; flex: 1 1 100%; flex-direction: row; align-items: center; gap: 10px; }
+    #station-control select { flex: 1; min-width: 0; }
+    main { padding: 14px 12px; }
+    .bar-line { grid-template-columns: 92px 1fr 74px; gap: 6px; }
+    .reco-pick { font-size: 1.3rem; flex-wrap: wrap; }
+    .horizon-chip { min-width: 0; flex: 1 1 100%; box-sizing: border-box; }
+
+    #map-view { overflow-y: auto; }
+    .map-controls { flex-wrap: wrap; gap: 10px; padding: 10px 12px; }
+    .map-controls label { flex: 1 1 100%; }
+    .map-controls label select { flex: 1; min-width: 0; }
+    .map-controls input[type="range"] { order: 5; flex: 1 1 100%; height: 32px; }
+    .map-controls button { padding: 9px 14px; }
+    #map-time-label { flex: 1; text-align: left; min-width: 0; }
+    .map-legend { padding: 8px 12px; gap: 4px 12px; }
+    #map { flex: none; height: 58vh; min-height: 300px; }
+    .map-table { flex: none; max-height: none; padding: 8px 12px 14px; }
+}
+@media (max-width: 560px) {
+    .settings-grid { grid-template-columns: 1fr; }
+    .tracks-legend { gap: 6px 12px; }
+}
